@@ -218,6 +218,12 @@ def run_request(title, method, path, headers=None, body=None):
     url = f"{base_url}{path}"
     print_cell_input(cell_num, title, method, url, headers, body)
 
+    try:
+        input(f"\n{C_USER}[ENTER] Send request...{C_RESET}")
+    except (EOFError, KeyboardInterrupt):
+        print(C_WARNING + "\n[CANCELLED] Request was not sent.")
+        return 0, None
+
     start = time.perf_counter()
     try:
         response = requests.request(
@@ -535,6 +541,7 @@ def main():
         return
 
     while True:
+        clear_terminal()
         print_banner()
         print_menu()
 
