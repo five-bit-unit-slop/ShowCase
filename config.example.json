@@ -1,4 +1,12 @@
 {
-    "username": "your_username",
-    "password": "your_password"
+    "base_url": "https://mitm-server.5bus.workers.dev",
+    "username": "",
+    "password": "",
+    "user_token": "",
+    "hub_token": "",
+    "gateway_id": "",
+    "device_id": "pico-001",
+    "limit": 50,
+    "measurements_payload": {},
+    "alerts_payload": {}
 }
