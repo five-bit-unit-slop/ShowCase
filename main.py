@@ -366,7 +366,88 @@ def cell_register_gateway():
         config["gateway_id"] = data.get("gateway_id", "")
         save_config(config)
         print(C_SUCCESS + "[SUCCESS] Saved hub token and gateway ID to config.json.")
-        print(C_WARNING + "[INFO] Make sure your device and sensors are linked to this gateway in TiDB.")
+        print(C_INFO + "[INFO] Use option 10 or the full demo to provision the device and sensors.")
+        return True
+
+    return False
+
+
+def get_demo_sensors(config):
+    measurements = config.get("measurements_payload")
+    if not isinstance(measurements, dict) or not measurements:
+        measurements = default_demo_payload("measurements_payload")
+        config["measurements_payload"] = measurements
+        save_config(config)
+        print(C_WARNING + "[INFO] Added a sample light measurement to config.json (350 lux).")
+
+    sensors = {}
+    for payload in measurements.values():
+        if not isinstance(payload, dict):
+            print(C_ERROR + "[ERROR] Every measurement payload must be a JSON object.")
+            return None
+
+        name = payload.get("sensor")
+        unit = payload.get("unit")
+        sensor_type = payload.get("sensor_type") or name
+
+        if not isinstance(name, str) or not name.strip() or not isinstance(unit, str) or not unit.strip() or not isinstance(sensor_type, str) or not sensor_type.strip():
+            print(C_ERROR + "[ERROR] Every measurement needs a sensor name and unit before it can be provisioned.")
+            return None
+
+        name = name.strip()
+        unit = unit.strip()
+        sensor_type = sensor_type.strip()
+
+        if name in sensors and (sensors[name]["unit"] != unit or sensors[name]["sensor_type"] != sensor_type):
+            print(C_ERROR + f"[ERROR] Sensor '{name}' has conflicting type or unit values in measurements_payload.")
+            return None
+
+        sensors[name] = {
+            "name": name,
+            "sensor_type": sensor_type,
+            "unit": unit
+        }
+
+    return list(sensors.values())
+
+
+def cell_provision_demo_device():
+    config = load_config()
+    headers = get_user_headers()
+    if headers is None:
+        return False
+
+    if not config.get("gateway_id"):
+        print(C_ERROR + "[ERROR] No gateway_id. Register a gateway first.")
+        return False
+
+    if not config.get("device_id"):
+        print(C_ERROR + "[ERROR] device_id is empty in config.json.")
+        return False
+
+    sensors = get_demo_sensors(config)
+    if not sensors:
+        return False
+
+    body = {
+        "version": "1.0",
+        "gateway_id": config["gateway_id"],
+        "device": {
+            "id": config["device_id"]
+        },
+        "sensors": sensors
+    }
+
+    status, data = run_request(
+        "Provision Demo Device and Sensors",
+        "POST",
+        "/api/provision-device",
+        headers=headers,
+        body=body
+    )
+
+    if status == 200 and isinstance(data, dict):
+        print(C_SUCCESS + "[SUCCESS] Device and sensors are ready in TiDB.")
         return True
 
     return False
@@ -411,7 +492,7 @@ def send_sensor_data(action, title, payload_key):
         save_config(config)
         print(C_WARNING + f"[INFO] {payload_key} was empty. Added a demo payload to config.json.")
         if payload_key == "measurements_payload":
-            print(C_WARNING + "[INFO] The sensor name and unit must match the Sensors table in TiDB (default: light / lux).")
+            print(C_WARNING + "[INFO] The full demo provisions the matching sensor in TiDB before sending.")
 
     body = {
         "version": "1.0",
@@ -520,7 +601,7 @@ def show_config():
 
 def run_full_demo():
     print(C_INFO + "[DEMO] Starting full MITM-CLI loop.")
-    print(C_INFO + "[DEMO] The Worker receives sensor data, stores it in TiDB, then returns it through the read API.")
+    print(C_INFO + "[DEMO] The CLI provisions the demo device and sensors, sends sample data, then reads it back.")
 
     status, _ = run_request("Health Check", "GET", "/health")
     if status != 200:
@@ -533,54 +614,46 @@ def run_full_demo():
 
     config = load_config()
     if not config.get("hub_token") or not config.get("gateway_id"):
+        print(C_INFO + "[DEMO] No saved gateway found. Registering one now.")
         if not cell_register_gateway():
             print(C_ERROR + "[STOPPED] Gateway registration failed.")
             return
+    else:
+        print(C_INFO + "[INFO] Reusing the saved gateway. No new gateway will be created.")
 
-        config = load_config()
-        print(C_WARNING + "[PAUSE] A new gateway was created.")
-        print(C_WARNING + "Create/link the device and its sensor in TiDB before running the full demo again.")
-        print(C_WARNING + f"Gateway ID: {config.get('gateway_id', '')}")
-        return
-
-    print(C_INFO + "[INFO] Reusing the saved gateway. No new gateway will be created.")
-
-    # Create sample payloads automatically when the config has none.
     config = load_config()
-    if not isinstance(config.get("measurements_payload"), dict) or not config["measurements_payload"]:
-        config["measurements_payload"] = default_demo_payload("measurements_payload")
-        print(C_WARNING + "[INFO] Added a sample light measurement to config.json (350 lux).")
-        print(C_WARNING + "[INFO] Confirm that the sensor is named 'light' and its unit is 'lux' in TiDB.")
-
     if not isinstance(config.get("alerts_payload"), dict) or not config["alerts_payload"]:
         config["alerts_payload"] = default_demo_payload("alerts_payload")
+        save_config(config)
         print(C_WARNING + "[INFO] Added a sample warning alert to config.json.")
 
-    save_config(config)
-
-    print(C_INFO + "\n[DEMO] 1/4 - Sending a fake sensor measurement.")
-    if not cell_send_measurements():
-        print(C_ERROR + "[STOPPED] Measurement sending failed. Check the device, sensor name and unit in TiDB.")
+    print(C_INFO + "\n[DEMO] 1/5 - Provisioning the device and its sensors in TiDB.")
+    if not cell_provision_demo_device():
+        print(C_ERROR + "[STOPPED] Device provisioning failed. Check the Worker route and gateway ownership.")
         return
 
-    print(C_INFO + "\n[DEMO] 2/4 - Sending a fake sensor alert.")
+    print(C_INFO + "\n[DEMO] 2/5 - Sending a fake sensor measurement.")
+    if not cell_send_measurements():
+        print(C_ERROR + "[STOPPED] Measurement sending failed. Check the measurement payload and sensor units.")
+        return
+
+    print(C_INFO + "\n[DEMO] 3/5 - Sending a fake sensor alert.")
     if not cell_send_alerts():
         print(C_ERROR + "[STOPPED] Alert sending failed. Check that the device exists and is linked to this gateway.")
         return
 
-    print(C_INFO + "\n[DEMO] 3/4 - Reading stored measurements back from TiDB.")
+    print(C_INFO + "\n[DEMO] 4/5 - Reading stored measurements back from TiDB.")
     if not cell_get_measurements():
         print(C_ERROR + "[STOPPED] Reading measurements failed.")
         return
 
-    print(C_INFO + "\n[DEMO] 4/4 - Reading stored alerts back from TiDB.")
+    print(C_INFO + "\n[DEMO] 5/5 - Reading stored alerts back from TiDB.")
     if not cell_get_alerts():
         print(C_ERROR + "[STOPPED] Reading alerts failed.")
         return
 
     print(C_SUCCESS + "\n[DEMO] Full loop completed successfully.")
-    print(C_SUCCESS + "[DEMO] The measurement and alert were sent to the Worker, stored, and read back.")
-
+    print(C_SUCCESS + "[DEMO] Device and sensors were provisioned, data was sent to the Worker, stored, and read back.")
 
 CELLS = {
     "2": ("Check server health", cell_health),
@@ -590,7 +663,8 @@ CELLS = {
     "6": ("Send sensor measurements", cell_send_measurements),
     "7": ("Send sensor alerts", cell_send_alerts),
     "8": ("Retrieve measurements", cell_get_measurements),
-    "9": ("Retrieve alerts", cell_get_alerts)
+    "9": ("Retrieve alerts", cell_get_alerts),
+    "10": ("Provision demo device and sensors", cell_provision_demo_device)
 }
 
 
