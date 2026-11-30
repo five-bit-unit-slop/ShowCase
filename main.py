@@ -8,6 +8,8 @@ import colorama
 from datetime import datetime, timezone
 import requests
 
+colorama.init(autoreset=True)
+
 #color config
 C_INFO = colorama.Fore.CYAN
 C_SUCCESS = colorama.Fore.GREEN
@@ -74,21 +76,482 @@ def clear_terminal():
     else:
         print(C_ERROR + "[ERROR] Unsupported operating system. Please clear the terminal manually.")
 
-def main():
-    print_banner()
-    print("")
-    print(C_USER + """Make a choice:
-    1. Demonstrate the full loop
-    2. Check server health
-    3. Register user
-    4. Login user
-    5. Register gateway
-    6. Send sensor measurements
-    7. Send sensor alerts
-    8. Retrieve measurements
-    9. Retrieve alerts
-    0. Exit
-    """)
 
-if __name__ == '__main__':
+CONFIG_PATH = "./config.json"
+
+DEFAULT_CONFIG = {
+    "base_url": "https://mitm-server.5bus.workers.dev",
+    "username": "",
+    "password": "",
+    "user_token": "",
+    "hub_token": "",
+    "gateway_id": "",
+    "device_id": "pico-001",
+    "limit": 50,
+    "measurements_payload": {},
+    "alerts_payload": {}
+}
+
+
+def load_config():
+    if not os.path.exists(CONFIG_PATH):
+        save_config(DEFAULT_CONFIG.copy())
+        print(C_WARNING + "[INFO] Created config.json. Fill in your username and password.")
+
+    try:
+        with open(CONFIG_PATH, "r", encoding="utf-8") as file:
+            config = json.load(file)
+    except (OSError, json.JSONDecodeError) as error:
+        raise RuntimeError(f"Could not read config.json: {error}") from error
+
+    if not isinstance(config, dict):
+        raise RuntimeError("config.json must contain a JSON object.")
+
+    changed = False
+    for key, value in DEFAULT_CONFIG.items():
+        if key not in config:
+            config[key] = value
+            changed = True
+
+    if changed:
+        save_config(config)
+
+    return config
+
+
+def save_config(config):
+    with open(CONFIG_PATH, "w", encoding="utf-8") as file:
+        json.dump(config, file, indent=4)
+
+
+def mask_token(token):
+    if not token:
+        return "(empty)"
+    if len(token) < 16:
+        return "********"
+    return f"{token[:10]}...{token[-6:]}"
+
+
+def safe_body(body):
+    if not isinstance(body, dict):
+        return body
+
+    display = dict(body)
+    if "password" in display:
+        display["password"] = "********"
+    return display
+
+
+def safe_output(data):
+    if isinstance(data, dict):
+        display = dict(data)
+        if "token" in display:
+            display["token"] = mask_token(display["token"])
+        return display
+    return data
+
+
+def print_cell_input(cell_num, title, method, url, headers=None, body=None):
+    print(f"\n{C_INFO}{colorama.Style.BRIGHT}In [{cell_num}]: {title}{C_RESET}")
+    print(f"{C_MUTED}{'─' * 70}{C_RESET}")
+    print(f"  {colorama.Style.BRIGHT}{method}{C_RESET} {url}")
+
+    if headers:
+        display_headers = dict(headers)
+        for key in list(display_headers):
+            if key.lower() == "authorization":
+                parts = display_headers[key].split(" ", 1)
+                if len(parts) == 2:
+                    display_headers[key] = f"{parts[0]} {mask_token(parts[1])}"
+        print(f"  {C_MUTED}Headers:{C_RESET} {json.dumps(display_headers)}")
+
+    if body is not None:
+        formatted_body = json.dumps(safe_body(body), indent=4)
+        indented_body = "\n".join(f"  {line}" for line in formatted_body.splitlines())
+        print(f"  {C_MUTED}Payload:{C_RESET}\n{indented_body}")
+
+    print(f"{C_MUTED}{'─' * 70}{C_RESET}")
+
+
+def print_cell_output(cell_num, status_code, elapsed_ms, data):
+    if 200 <= status_code < 300:
+        color = C_SUCCESS
+    elif 400 <= status_code < 500:
+        color = C_WARNING
+    else:
+        color = C_ERROR
+
+    print(f"{color}{colorama.Style.BRIGHT}Out[{cell_num}]: HTTP {status_code}{C_RESET} {C_MUTED}({elapsed_ms:.0f} ms){C_RESET}")
+    print(f"{C_MUTED}{'─' * 70}{C_RESET}")
+
+    display_data = safe_output(data)
+    if isinstance(display_data, (dict, list)):
+        formatted = json.dumps(display_data, indent=4)
+    else:
+        formatted = str(display_data)
+
+    for line in formatted.splitlines():
+        print(f"  {line}")
+
+    print(f"{C_MUTED}{'─' * 70}{C_RESET}")
+
+
+execution_count = 0
+
+
+def run_request(title, method, path, headers=None, body=None):
+    global execution_count
+    execution_count += 1
+    cell_num = execution_count
+
+    try:
+        config = load_config()
+    except RuntimeError as error:
+        print(C_ERROR + f"[ERROR] {error}")
+        return 0, None
+
+    base_url = config.get("base_url", "").rstrip("/")
+    if not base_url:
+        print(C_ERROR + "[ERROR] base_url is empty in config.json.")
+        return 0, None
+
+    url = f"{base_url}{path}"
+    print_cell_input(cell_num, title, method, url, headers, body)
+
+    start = time.perf_counter()
+    try:
+        response = requests.request(
+            method=method,
+            url=url,
+            headers=headers,
+            json=body,
+            timeout=15
+        )
+        elapsed_ms = (time.perf_counter() - start) * 1000
+
+        try:
+            data = response.json()
+        except ValueError:
+            data = response.text
+
+        print_cell_output(cell_num, response.status_code, elapsed_ms, data)
+        return response.status_code, data
+
+    except requests.RequestException as error:
+        elapsed_ms = (time.perf_counter() - start) * 1000
+        print_cell_output(cell_num, 0, elapsed_ms, {"request_error": str(error)})
+        return 0, None
+
+
+def get_credentials():
+    try:
+        config = load_config()
+    except RuntimeError as error:
+        print(C_ERROR + f"[ERROR] {error}")
+        return None
+
+    if not config.get("username") or not config.get("password"):
+        print(C_ERROR + "[ERROR] Add username and password to config.json first.")
+        return None
+
+    return config
+
+
+def get_user_headers():
+    config = load_config()
+    token = config.get("user_token")
+    if not token:
+        print(C_ERROR + "[ERROR] No user token. Login first.")
+        return None
+    return {"Authorization": f"Bearer {token}"}
+
+
+def get_hub_headers():
+    config = load_config()
+    token = config.get("hub_token")
+    if not token:
+        print(C_ERROR + "[ERROR] No hub token. Register a gateway first.")
+        return None
+    return {"Authorization": f"Bearer {token}"}
+
+
+def cell_health():
+    run_request("Health Check", "GET", "/health")
+
+
+def cell_register_user():
+    config = get_credentials()
+    if config is None:
+        return
+
+    run_request(
+        "Register User",
+        "POST",
+        "/auth/register",
+        body={
+            "username": config["username"],
+            "password": config["password"]
+        }
+    )
+
+
+def cell_login_user():
+    config = get_credentials()
+    if config is None:
+        return False
+
+    status, data = run_request(
+        "User Login",
+        "POST",
+        "/auth/login/user",
+        body={
+            "username": config["username"],
+            "password": config["password"]
+        }
+    )
+
+    if status == 200 and isinstance(data, dict) and data.get("token"):
+        config["user_token"] = data["token"]
+        save_config(config)
+        print(C_SUCCESS + "[SUCCESS] Saved user token to config.json.")
+        return True
+
+    return False
+
+
+def cell_register_gateway():
+    config = load_config()
+    headers = get_user_headers()
+    if headers is None:
+        return False
+
+    print(C_WARNING + "[WARNING] This creates a new gateway. Existing devices are not moved to it.")
+    status, data = run_request(
+        "Register Gateway",
+        "POST",
+        "/auth/login/hub",
+        headers=headers
+    )
+
+    if status == 200 and isinstance(data, dict) and data.get("token"):
+        config["hub_token"] = data["token"]
+        config["gateway_id"] = data.get("gateway_id", "")
+        save_config(config)
+        print(C_SUCCESS + "[SUCCESS] Saved hub token and gateway ID to config.json.")
+        print(C_WARNING + "[INFO] Make sure your device and sensors are linked to this gateway in TiDB.")
+        return True
+
+    return False
+
+
+def send_sensor_data(action, title, payload_key):
+    config = load_config()
+    headers = get_hub_headers()
+    if headers is None:
+        return False
+
+    payloads = config.get(payload_key)
+    if not isinstance(payloads, dict) or not payloads:
+        print(C_WARNING + f"[SKIPPED] {payload_key} is empty. Add payload objects in config.json first.")
+        return False
+
+    body = {
+        "version": "1.0",
+        "request_id": str(uuid.uuid4()),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "device": {
+            "id": config.get("device_id", "")
+        },
+        "action": action,
+        "payloads": payloads
+    }
+
+    if not body["device"]["id"]:
+        print(C_ERROR + "[ERROR] device_id is empty in config.json.")
+        return False
+
+    status, _ = run_request(
+        title,
+        "POST",
+        "/api/sensor-data",
+        headers=headers,
+        body=body
+    )
+    return 200 <= status < 300
+
+
+def cell_send_measurements():
+    send_sensor_data(
+        "sensor.measurement",
+        "Send Sensor Measurements (DMZ -> Worker -> TiDB)",
+        "measurements_payload"
+    )
+
+
+def cell_send_alerts():
+    send_sensor_data(
+        "sensor.alert",
+        "Send Sensor Alerts (DMZ -> Worker -> TiDB)",
+        "alerts_payload"
+    )
+
+
+def get_sensor_data(action, title):
+    config = load_config()
+    headers = get_user_headers()
+    if headers is None:
+        return
+
+    body = {
+        "version": "1.0",
+        "action": action,
+        "device": {
+            "id": config.get("device_id", "")
+        },
+        "limit": config.get("limit", 50)
+    }
+
+    if not body["device"]["id"]:
+        print(C_ERROR + "[ERROR] device_id is empty in config.json.")
+        return
+
+    run_request(
+        title,
+        "POST",
+        "/api/get-data",
+        headers=headers,
+        body=body
+    )
+
+
+def cell_get_measurements():
+    get_sensor_data(
+        "sensor.measurement",
+        "Read Measurements (Tkinter -> Worker -> TiDB)"
+    )
+
+
+def cell_get_alerts():
+    get_sensor_data(
+        "sensor.alert",
+        "Read Alerts (Tkinter -> Worker -> TiDB)"
+    )
+
+
+def show_config():
+    try:
+        config = load_config()
+    except RuntimeError as error:
+        print(C_ERROR + f"[ERROR] {error}")
+        return
+
+    display = dict(config)
+    display["password"] = "********" if config.get("password") else "(empty)"
+    display["user_token"] = mask_token(config.get("user_token", ""))
+    display["hub_token"] = mask_token(config.get("hub_token", ""))
+
+    print(f"\n{colorama.Style.BRIGHT}Current config.json:{C_RESET}")
+    print(json.dumps(display, indent=4))
+
+
+def run_full_demo():
+    print(C_INFO + "[DEMO] Starting full MITM-CLI sequence.")
+
+    status, _ = run_request("Health Check", "GET", "/health")
+    if status != 200:
+        print(C_ERROR + "[STOPPED] Health check failed.")
+        return
+
+    if not cell_login_user():
+        print(C_ERROR + "[STOPPED] User login failed.")
+        return
+
+    config = load_config()
+    if not config.get("hub_token"):
+        if not cell_register_gateway():
+            print(C_ERROR + "[STOPPED] Gateway registration failed.")
+            return
+        print(C_WARNING + "[PAUSE] A new gateway was created.")
+        print(C_WARNING + "Add the device and its sensors in TiDB using the gateway_id shown in config.json, then run the demo again.")
+        return
+    else:
+        print(C_INFO + "[INFO] Reusing saved hub token. No new gateway will be created.")
+
+    if config.get("measurements_payload"):
+        cell_send_measurements()
+    else:
+        print(C_WARNING + "[SKIPPED] No measurements_payload configured.")
+
+    if config.get("alerts_payload"):
+        cell_send_alerts()
+    else:
+        print(C_WARNING + "[SKIPPED] No alerts_payload configured.")
+
+    cell_get_measurements()
+    cell_get_alerts()
+    print(C_INFO + "[DEMO] Sequence finished. Check the HTTP responses above for failures.")
+
+
+CELLS = {
+    "2": ("Check server health", cell_health),
+    "3": ("Register user", cell_register_user),
+    "4": ("Login user", cell_login_user),
+    "5": ("Register gateway", cell_register_gateway),
+    "6": ("Send sensor measurements", cell_send_measurements),
+    "7": ("Send sensor alerts", cell_send_alerts),
+    "8": ("Retrieve measurements", cell_get_measurements),
+    "9": ("Retrieve alerts", cell_get_alerts)
+}
+
+
+def print_menu():
+    try:
+        config = load_config()
+    except RuntimeError as error:
+        print(C_ERROR + f"[ERROR] {error}")
+        return
+
+    print(f"\n{colorama.Style.BRIGHT}=== MITM-CLI ==={C_RESET}")
+    print(f"Target: {C_INFO}{config.get('base_url', '')}{C_RESET} | Device: {C_INFO}{config.get('device_id', '')}{C_RESET}")
+    print(f"Tokens: user={C_WARNING}{mask_token(config.get('user_token', ''))}{C_RESET} | hub={C_WARNING}{mask_token(config.get('hub_token', ''))}{C_RESET}\n")
+
+    print(f"  [{C_USER}1{C_RESET}] Demonstrate the full loop")
+    for key, (label, _) in CELLS.items():
+        print(f"  [{C_USER}{key}{C_RESET}] {label}")
+    print(f"  [{C_USER}c{C_RESET}] View config.json")
+    print(f"  [{C_USER}0{C_RESET}] Exit")
+
+
+def main():
+    try:
+        load_config()
+    except RuntimeError as error:
+        print(C_ERROR + f"[ERROR] {error}")
+        return
+
+    while True:
+        print_banner()
+        print_menu()
+
+        try:
+            choice = input(f"\n{C_USER}Select an option: {C_RESET}").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+
+        if choice == "0":
+            break
+        elif choice == "1":
+            run_full_demo()
+        elif choice == "c":
+            show_config()
+        elif choice in CELLS:
+            CELLS[choice][1]()
+        else:
+            print(C_ERROR + "[ERROR] Unknown option.")
+
+        input(f"\n{C_MUTED}Press Enter to continue...{C_RESET}")
+
+
+if __name__ == "__main__":
     main()
