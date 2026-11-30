@@ -15,3 +15,6 @@
 pip install requests colorama
 python main.py
 ```
+## AI
+
+Made mainly using AI as its only ment to demonstrate MITM, not to be used in final end product.
