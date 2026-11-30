@@ -216,6 +216,14 @@ def run_request(title, method, path, headers=None, body=None):
         return 0, None
 
     url = f"{base_url}{path}"
+
+    # Let the user know which request is coming before showing its details.
+    try:
+        input(f"\n{C_INFO}[NEXT UP] {title}{C_RESET}\n{C_USER}[ENTER] Show request...{C_RESET}")
+    except (EOFError, KeyboardInterrupt):
+        print(C_WARNING + "\n[CANCELLED] Request was not prepared.")
+        return 0, None
+
     print_cell_input(cell_num, title, method, url, headers, body)
 
     try:
@@ -243,6 +251,10 @@ def run_request(title, method, path, headers=None, body=None):
         print_cell_output(cell_num, response.status_code, elapsed_ms, data)
         return response.status_code, data
 
+    except KeyboardInterrupt:
+        elapsed_ms = (time.perf_counter() - start) * 1000
+        print(C_WARNING + f"\n[CANCELLED] Request interrupted after {elapsed_ms:.0f} ms.")
+        return 0, None
     except requests.RequestException as error:
         elapsed_ms = (time.perf_counter() - start) * 1000
         print_cell_output(cell_num, 0, elapsed_ms, {"request_error": str(error)})
