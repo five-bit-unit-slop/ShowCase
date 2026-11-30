@@ -79,6 +79,14 @@ def clear_terminal():
         print(C_ERROR + "[ERROR] Unsupported operating system. Please clear the terminal manually.")
 
 
+DEFAULT_ALERTS_PAYLOAD = {
+    "1": {
+        "alert_type": "demo_alert",
+        "description": "Demo alert sent by MITM-CLI",
+        "severity": "info"
+    }
+}
+
 DEFAULT_CONFIG = {
     "base_url": "https://mitm-server.5bus.workers.dev",
     "username": "",
@@ -89,7 +97,7 @@ DEFAULT_CONFIG = {
     "device_id": "pico-001",
     "limit": 50,
     "measurements_payload": {},
-    "alerts_payload": {}
+    "alerts_payload": DEFAULT_ALERTS_PAYLOAD
 }
 
 
@@ -112,6 +120,11 @@ def load_config():
         if key not in config:
             config[key] = value
             changed = True
+
+    # Add a sample alert when alerts_payload is missing or empty.
+    if not isinstance(config.get("alerts_payload"), dict) or not config["alerts_payload"]:
+        config["alerts_payload"] = json.loads(json.dumps(DEFAULT_ALERTS_PAYLOAD))
+        changed = True
 
     if changed:
         save_config(config)
