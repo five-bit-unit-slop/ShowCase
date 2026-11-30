@@ -8,6 +8,8 @@ import colorama
 from datetime import datetime, timezone
 import requests
 
+CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+
 colorama.init(autoreset=True)
 
 #color config
@@ -76,8 +78,6 @@ def clear_terminal():
     else:
         print(C_ERROR + "[ERROR] Unsupported operating system. Please clear the terminal manually.")
 
-
-CONFIG_PATH = "./config.json"
 
 DEFAULT_CONFIG = {
     "base_url": "https://mitm-server.5bus.workers.dev",
@@ -402,9 +402,14 @@ def get_sensor_data(action, title):
     if headers is None:
         return
 
+    if not config.get("gateway_id"):
+        print(C_ERROR + "[ERROR] No gateway_id. Register a gateway first.")
+        return
+
     body = {
         "version": "1.0",
         "action": action,
+        "gateway_id": config["gateway_id"],
         "device": {
             "id": config.get("device_id", "")
         },
