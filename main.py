@@ -1,130 +1,266 @@
+#!/usr/bin/env python3
+"""ShowCase - a small CLI that demonstrates the MITM server API.
+
+Run without arguments for the interactive menu, or use a subcommand to run a
+single step (or the full demo) from a script.  ``python main.py --help`` lists
+every command.
+"""
+
+from __future__ import annotations
+
+import argparse
 import json
 import os
 import sys
 import time
 import uuid
-import subprocess
-import colorama
+from dataclasses import dataclass, field, fields
 from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Sequence
+from urllib.parse import urlparse
+
+import colorama
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
-CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+__version__ = "2.0.0"
 
-colorama.init(autoreset=True)
-
-#color config
-C_INFO = colorama.Fore.CYAN
-C_SUCCESS = colorama.Fore.GREEN
-C_WARNING = colorama.Fore.YELLOW
-C_ERROR = colorama.Fore.RED
-C_COMMAND = colorama.Fore.BLUE
-C_REASONING = colorama.Fore.MAGENTA
-C_USER = colorama.Fore.LIGHTBLUE_EX
-C_ASSISTANT = colorama.Fore.WHITE
-C_MUTED = colorama.Fore.LIGHTBLACK_EX
-C_RESET = colorama.Style.RESET_ALL
-
-def print_truecolor_banner():
-    print("\x1b[38;2;0;0;0m\x1b[49m                                                  \x1b[0m")
-    print("\x1b[38;2;0;0;0m\x1b[49m \x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██  \x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██████\x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██  \x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[38;2;255;255;255m\x1b[49m       ▐\x1b[38;2;255;119;0m\x1b[49m██████\x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[38;2;255;255;255m\x1b[49m   ▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[0m")
-    print("\x1b[38;2;0;0;0m\x1b[49m \x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m███\x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m███\x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██  \x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[38;2;255;255;255m\x1b[49m  ▐\x1b[38;2;255;119;0m\x1b[49m███\x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m███\x1b[38;2;255;255;255m\x1b[49m       ▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[38;2;255;255;255m\x1b[49m    ▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[38;2;255;255;255m\x1b[49m   ▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[0m")
-    print("\x1b[38;2;0;0;0m\x1b[49m \x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m█\x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██  \x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[38;2;255;255;255m\x1b[49m  ▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m█\x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██████\x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[38;2;255;255;255m\x1b[49m    ▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[38;2;255;255;255m\x1b[49m   ▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[0m")
-    print("\x1b[38;2;0;0;0m\x1b[49m \x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██  \x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██  \x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[38;2;255;255;255m\x1b[49m  ▐\x1b[38;2;255;119;0m\x1b[49m██  \x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[38;2;0;0;0m\x1b[49m       \x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[38;2;255;255;255m\x1b[49m    ▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[38;2;255;255;255m\x1b[49m   ▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[0m")
-    print("\x1b[38;2;0;0;0m\x1b[49m \x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██  \x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██  \x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[38;2;255;255;255m\x1b[49m  ▐\x1b[38;2;255;119;0m\x1b[49m██  \x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[38;2;0;0;0m\x1b[49m       \x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██████\x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m█████\x1b[38;2;255;255;255m\x1b[49m▐\x1b[38;2;255;119;0m\x1b[49m██\x1b[0m")
-    print("\x1b[38;2;0;0;0m\x1b[49m                                                  \x1b[0m")
-
-def print_256_banner():
-    print("\x1b[38;5;16m\x1b[49m                                                  \x1b[0m")
-    print("\x1b[38;5;16m\x1b[49m \x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██  \x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██\x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██\x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██████\x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██  \x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██\x1b[38;5;231m\x1b[49m       ▐\x1b[38;5;208m\x1b[49m██████\x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██\x1b[38;5;231m\x1b[49m   ▐\x1b[38;5;208m\x1b[49m██\x1b[0m")
-    print("\x1b[38;5;16m\x1b[49m \x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m███\x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m███\x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██  \x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██\x1b[38;5;231m\x1b[49m  ▐\x1b[38;5;208m\x1b[49m███\x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m███\x1b[38;5;231m\x1b[49m       ▐\x1b[38;5;208m\x1b[49m██\x1b[38;5;231m\x1b[49m    ▐\x1b[38;5;208m\x1b[49m██\x1b[38;5;231m\x1b[49m   ▐\x1b[38;5;208m\x1b[49m██\x1b[0m")
-    print("\x1b[38;5;16m\x1b[49m \x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██\x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m█\x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██\x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██  \x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██\x1b[38;5;231m\x1b[49m  ▐\x1b[38;5;208m\x1b[49m██\x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m█\x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██\x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██████\x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██\x1b[38;5;231m\x1b[49m    ▐\x1b[38;5;208m\x1b[49m██\x1b[38;5;231m\x1b[49m   ▐\x1b[38;5;208m\x1b[49m██\x1b[0m")
-    print("\x1b[38;5;16m\x1b[49m \x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██  \x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██\x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██  \x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██\x1b[38;5;231m\x1b[49m  ▐\x1b[38;5;208m\x1b[49m██  \x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██\x1b[38;5;16m\x1b[49m       \x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██\x1b[38;5;231m\x1b[49m    ▐\x1b[38;5;208m\x1b[49m██\x1b[38;5;231m\x1b[49m   ▐\x1b[38;5;208m\x1b[49m██\x1b[0m")
-    print("\x1b[38;5;16m\x1b[49m \x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██  \x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██\x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██  \x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██\x1b[38;5;231m\x1b[49m  ▐\x1b[38;5;208m\x1b[49m██  \x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██\x1b[38;5;16m\x1b[49m       \x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██████\x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m█████\x1b[38;5;231m\x1b[49m▐\x1b[38;5;208m\x1b[49m██\x1b[0m")
-    print("\x1b[38;5;16m\x1b[49m                                                  \x1b[0m")
-
-def print_16_banner():
-    print("\x1b[30m\x1b[49m                                                  \x1b[0m")
-    print("\x1b[30m\x1b[49m \x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██  \x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██\x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██\x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██████\x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██  \x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██\x1b[97m\x1b[49m       ▐\x1b[91m\x1b[49m██████\x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██\x1b[97m\x1b[49m   ▐\x1b[91m\x1b[49m██\x1b[0m")
-    print("\x1b[30m\x1b[49m \x1b[97m\x1b[49m▐\x1b[91m\x1b[49m███\x1b[97m\x1b[49m▐\x1b[91m\x1b[49m███\x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██  \x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██\x1b[97m\x1b[49m  ▐\x1b[91m\x1b[49m███\x1b[97m\x1b[49m▐\x1b[91m\x1b[49m███\x1b[97m\x1b[49m       ▐\x1b[91m\x1b[49m██\x1b[97m\x1b[49m    ▐\x1b[91m\x1b[49m██\x1b[97m\x1b[49m   ▐\x1b[91m\x1b[49m██\x1b[0m")
-    print("\x1b[30m\x1b[49m \x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██\x1b[97m\x1b[49m▐\x1b[91m\x1b[49m█\x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██\x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██  \x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██\x1b[97m\x1b[49m  ▐\x1b[91m\x1b[49m██\x1b[97m\x1b[49m▐\x1b[91m\x1b[49m█\x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██\x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██████\x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██\x1b[97m\x1b[49m    ▐\x1b[91m\x1b[49m██\x1b[97m\x1b[49m   ▐\x1b[91m\x1b[49m██\x1b[0m")
-    print("\x1b[30m\x1b[49m \x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██  \x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██\x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██  \x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██\x1b[97m\x1b[49m  ▐\x1b[91m\x1b[49m██  \x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██\x1b[30m\x1b[49m       \x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██\x1b[97m\x1b[49m    ▐\x1b[91m\x1b[49m██\x1b[97m\x1b[49m   ▐\x1b[91m\x1b[49m██\x1b[0m")
-    print("\x1b[30m\x1b[49m \x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██  \x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██\x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██  \x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██\x1b[97m\x1b[49m  ▐\x1b[91m\x1b[49m██  \x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██\x1b[30m\x1b[49m       \x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██████\x1b[97m\x1b[49m▐\x1b[91m\x1b[49m█████\x1b[97m\x1b[49m▐\x1b[91m\x1b[49m██\x1b[0m")
-    print("\x1b[30m\x1b[49m                                                  \x1b[0m")
-
-def print_plain_banner():
-    print("                                                  ")
-    print(" ▐██  ▐██▐██▐██████▐██  ▐██       ▐██████▐██   ▐██")
-    print(" ▐███▐███▐██  ▐██  ▐███▐███       ▐██    ▐██   ▐██")
-    print(" ▐██▐█▐██▐██  ▐██  ▐██▐█▐██▐██████▐██    ▐██   ▐██")
-    print(" ▐██  ▐██▐██  ▐██  ▐██  ▐██       ▐██    ▐██   ▐██")
-    print(" ▐██  ▐██▐██  ▐██  ▐██  ▐██       ▐██████▐█████▐██")
-    print("                                                  ")
-
-def print_banner():
-    if 'NO_COLOR' in os.environ or os.environ.get('TERM') == 'dumb':
-        print_plain_banner()
-    elif os.environ.get('COLORTERM') in ('truecolor', '24bit'):
-        print_truecolor_banner()
-    elif '256color' in os.environ.get('TERM', ''):
-        print_256_banner()
-    else:
-        print_16_banner()
-
-def clear_terminal():
-    if sys.platform.startswith("win"):
-        subprocess.run(["cmd", "/c", "cls"])
-    elif sys.platform.startswith(("linux", "darwin")):
-        subprocess.run(["clear"])
-    else:
-        print(C_ERROR + "[ERROR] Unsupported operating system. Please clear the terminal manually.")
+APP_DIR = Path(__file__).resolve().parent
+DEFAULT_CONFIG_PATH = APP_DIR / "config.json"
+DEFAULT_BASE_URL = "https://mitm-server.5bus.workers.dev"
+ANSI_RESET = "\x1b[0m"
 
 
-DEFAULT_CONFIG = {
-    "base_url": "https://mitm-server.5bus.workers.dev",
-    "username": "",
-    "password": "",
-    "user_token": "",
-    "hub_token": "",
-    "gateway_id": "",
-    "device_id": "pico-001",
-    "limit": 50,
-    "measurements_payload": {},
-    "alerts_payload": {}
+# ---------------------------------------------------------------------------
+# Banner
+# ---------------------------------------------------------------------------
+# One source of truth for the logo.  ``▐`` is the white edge, ``█`` the orange
+# body; each renderer below maps those two glyphs to the best colours the
+# terminal supports.  Keeping the art as text instead of pre-rendered escape
+# sequences removes the four near-identical copies the old file carried.
+
+BANNER_ROWS = (
+    "                                                  ",
+    " ▐██  ▐██▐██▐██████▐██  ▐██       ▐██████▐██   ▐██",
+    " ▐███▐███▐██  ▐██  ▐███▐███       ▐██    ▐██   ▐██",
+    " ▐██▐█▐██▐██  ▐██  ▐██▐█▐██▐██████▐██    ▐██   ▐██",
+    " ▐██  ▐██▐██  ▐██  ▐██  ▐██       ▐██    ▐██   ▐██",
+    " ▐██  ▐██▐██  ▐██  ▐██  ▐██       ▐██████▐█████▐██",
+    "                                                  ",
+)
+
+BANNER_PALETTES = {
+    "truecolor": {
+        "base": "\x1b[38;2;0;0;0m",
+        "white": "\x1b[38;2;255;255;255m",
+        "orange": "\x1b[38;2;255;119;0m",
+    },
+    "256": {
+        "base": "\x1b[38;5;16m",
+        "white": "\x1b[38;5;231m",
+        "orange": "\x1b[38;5;208m",
+    },
+    "16": {
+        "base": "\x1b[30m",
+        "white": "\x1b[97m",
+        "orange": "\x1b[91m",
+    },
 }
 
 
-def load_config():
-    if not os.path.exists(CONFIG_PATH):
-        save_config(DEFAULT_CONFIG.copy())
-        print(C_WARNING + "[INFO] Created config.json. Fill in your username and password.")
+def detect_banner_mode(color_setting: str) -> str:
+    """Return ``plain``, ``16``, ``256`` or ``truecolor`` for the banner."""
+    if (
+        color_setting == "never"
+        or "NO_COLOR" in os.environ
+        or os.environ.get("TERM") == "dumb"
+    ):
+        return "plain"
+    if color_setting == "auto" and not sys.stdout.isatty():
+        return "plain"
+    if os.environ.get("COLORTERM", "").lower() in ("truecolor", "24bit"):
+        return "truecolor"
+    if "256color" in os.environ.get("TERM", ""):
+        return "256"
+    return "16"
+
+
+def render_banner(mode: str) -> str:
+    """Render the logo using the requested colour depth."""
+    if mode == "plain":
+        return "\n".join(BANNER_ROWS)
+
+    palette = BANNER_PALETTES[mode]
+    lines = []
+    for row in BANNER_ROWS:
+        parts = [palette["base"]]
+        current = "base"
+        for char in row:
+            if char == "▐":
+                color = "white"
+            elif char == "█":
+                color = "orange"
+            else:
+                color = "base"
+            if color != current:
+                parts.append(palette[color])
+                current = color
+            parts.append(char)
+        parts.append(ANSI_RESET)
+        lines.append("".join(parts))
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+
+class ConfigError(Exception):
+    """Raised when the configuration is missing or invalid."""
+
+
+@dataclass
+class Config:
+    base_url: str = DEFAULT_BASE_URL
+    username: str = ""
+    password: str = ""
+    user_token: str = ""
+    hub_token: str = ""
+    gateway_id: str = ""
+    device_id: str = "pico-001"
+    limit: int = 50
+    timeout: float = 15.0
+    measurements_payload: dict[str, Any] = field(default_factory=dict)
+    alerts_payload: dict[str, Any] = field(default_factory=dict)
+    # Unknown keys are kept so loading/saving never destroys user data.
+    extra: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> "Config":
+        known = {item.name for item in fields(cls) if item.name != "extra"}
+        kwargs = {key: raw[key] for key in known if key in raw}
+        extra = {key: value for key, value in raw.items() if key not in known}
+        return cls(**kwargs, extra=extra)
+
+    def to_dict(self) -> dict[str, Any]:
+        data = dict(self.extra)
+        for item in fields(self):
+            if item.name != "extra":
+                data[item.name] = getattr(self, item.name)
+        return data
+
+
+DEFAULT_CONFIG = Config().to_dict()
+
+ENV_OVERRIDES = {
+    "MITM_BASE_URL": "base_url",
+    "MITM_USERNAME": "username",
+    "MITM_PASSWORD": "password",
+    "MITM_USER_TOKEN": "user_token",
+    "MITM_HUB_TOKEN": "hub_token",
+    "MITM_GATEWAY_ID": "gateway_id",
+    "MITM_DEVICE_ID": "device_id",
+    "MITM_LIMIT": "limit",
+    "MITM_TIMEOUT": "timeout",
+}
+
+
+def validate_config(config: Config) -> None:
+    """Normalise and validate a config, raising ConfigError on bad values."""
+    if not isinstance(config.base_url, str) or not config.base_url.strip():
+        raise ConfigError("base_url must be a non-empty string.")
+    config.base_url = config.base_url.strip().rstrip("/")
+    parsed = urlparse(config.base_url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ConfigError("base_url must be a valid http(s) URL.")
+
+    for name in (
+        "username",
+        "password",
+        "user_token",
+        "hub_token",
+        "gateway_id",
+        "device_id",
+    ):
+        if not isinstance(getattr(config, name), str):
+            raise ConfigError(f"{name} must be a string.")
 
     try:
-        with open(CONFIG_PATH, "r", encoding="utf-8") as file:
-            config = json.load(file)
-    except (OSError, json.JSONDecodeError) as error:
-        raise RuntimeError(f"Could not read config.json: {error}") from error
+        config.limit = int(config.limit)
+    except (TypeError, ValueError) as error:
+        raise ConfigError("limit must be an integer.") from error
+    if not 1 <= config.limit <= 1000:
+        raise ConfigError("limit must be between 1 and 1000.")
 
-    if not isinstance(config, dict):
-        raise RuntimeError("config.json must contain a JSON object.")
+    try:
+        config.timeout = float(config.timeout)
+    except (TypeError, ValueError) as error:
+        raise ConfigError("timeout must be a number.") from error
+    if config.timeout <= 0:
+        raise ConfigError("timeout must be greater than zero.")
 
-    changed = False
-    for key, value in DEFAULT_CONFIG.items():
-        if key not in config:
-            config[key] = value
-            changed = True
-
-    if changed:
-        save_config(config)
-
-    return config
+    for name in ("measurements_payload", "alerts_payload"):
+        if not isinstance(getattr(config, name), dict):
+            raise ConfigError(f"{name} must be a JSON object.")
 
 
-def save_config(config):
-    with open(CONFIG_PATH, "w", encoding="utf-8") as file:
-        json.dump(config, file, indent=4)
+def save_config(config: Config, path: Path) -> None:
+    """Write the config atomically and keep it readable only by the user."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(path.name + ".tmp")
+        temporary.write_text(
+            json.dumps(config.to_dict(), indent=4, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(temporary, path)
+        if os.name != "nt":
+            try:
+                path.chmod(0o600)
+            except OSError:
+                pass
+    except OSError as error:
+        raise ConfigError(f"Could not write {path}: {error}") from error
 
 
-def mask_token(token):
+def load_config(path: Path) -> tuple[Config, bool]:
+    """Load the config, creating a default file when needed.
+
+    Returns the effective config (including environment overrides) and whether
+    a new file was created.  Environment overrides are never written to disk.
+    """
+    created = False
+    if not path.exists():
+        save_config(Config(), path)
+        created = True
+
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise ConfigError(f"{path} is not valid JSON: {error}") from error
+    except OSError as error:
+        raise ConfigError(f"Could not read {path}: {error}") from error
+
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path} must contain a JSON object.")
+
+    merged = dict(DEFAULT_CONFIG)
+    merged.update(raw)
+    config = Config.from_dict(merged)
+
+    for env_name, attribute in ENV_OVERRIDES.items():
+        value = os.environ.get(env_name)
+        if value is not None:
+            setattr(config, attribute, value)
+
+    validate_config(config)
+    return config, created
+
+
+def mask_token(token: str) -> str:
     if not token:
         return "(empty)"
     if len(token) < 16:
@@ -132,528 +268,845 @@ def mask_token(token):
     return f"{token[:10]}...{token[-6:]}"
 
 
-def safe_body(body):
-    if not isinstance(body, dict):
-        return body
+def redact(value: Any) -> Any:
+    """Return a copy of a JSON-like value with secrets masked for display."""
+    sensitive = {
+        "password",
+        "token",
+        "access_token",
+        "refresh_token",
+        "authorization",
+        "secret",
+    }
+    if isinstance(value, dict):
+        result = {}
+        for key, item in value.items():
+            if isinstance(key, str) and key.lower() in sensitive and isinstance(item, str):
+                result[key] = "********" if key.lower() == "password" else mask_token(item)
+            else:
+                result[key] = redact(item)
+        return result
+    if isinstance(value, list):
+        return [redact(item) for item in value]
+    return value
 
-    display = dict(body)
-    if "password" in display:
-        display["password"] = "********"
+
+def masked_config(config: Config) -> dict[str, Any]:
+    display = redact(config.to_dict())
+    display["password"] = "********" if config.password else "(empty)"
+    display["user_token"] = mask_token(config.user_token)
+    display["hub_token"] = mask_token(config.hub_token)
     return display
 
 
-def safe_output(data):
-    if isinstance(data, dict):
-        display = dict(data)
-        if "token" in display:
-            display["token"] = mask_token(display["token"])
-        return display
-    return data
+# ---------------------------------------------------------------------------
+# HTTP client
+# ---------------------------------------------------------------------------
 
 
-def print_cell_input(cell_num, title, method, url, headers=None, body=None):
-    print(f"\n{C_INFO}{colorama.Style.BRIGHT}In [{cell_num}]: {title}{C_RESET}")
-    print(f"{C_MUTED}{'─' * 70}{C_RESET}")
-    print(f"  {colorama.Style.BRIGHT}{method}{C_RESET} {url}")
+@dataclass
+class ApiResponse:
+    status: int
+    elapsed_ms: float
+    data: Any
+    error: str | None = None
 
-    if headers:
-        display_headers = dict(headers)
-        for key in list(display_headers):
-            if key.lower() == "authorization":
-                parts = display_headers[key].split(" ", 1)
-                if len(parts) == 2:
-                    display_headers[key] = f"{parts[0]} {mask_token(parts[1])}"
-        print(f"  {C_MUTED}Headers:{C_RESET} {json.dumps(display_headers)}")
+    @property
+    def ok(self) -> bool:
+        return self.error is None and 200 <= self.status < 300
 
+
+def build_headers(token: str | None = None, body: Any = None) -> dict[str, str]:
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": f"ShowCase/{__version__}",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     if body is not None:
-        formatted_body = json.dumps(safe_body(body), indent=4)
-        indented_body = "\n".join(f"  {line}" for line in formatted_body.splitlines())
-        print(f"  {C_MUTED}Payload:{C_RESET}\n{indented_body}")
-
-    print(f"{C_MUTED}{'─' * 70}{C_RESET}")
+        headers["Content-Type"] = "application/json"
+    return headers
 
 
-def print_cell_output(cell_num, status_code, elapsed_ms, data):
-    if 200 <= status_code < 300:
-        color = C_SUCCESS
-    elif 400 <= status_code < 500:
-        color = C_WARNING
-    else:
-        color = C_ERROR
+class MitmClient:
+    """Thin requests wrapper with sane timeouts and safe GET retries."""
 
-    print(f"{color}{colorama.Style.BRIGHT}Out[{cell_num}]: HTTP {status_code}{C_RESET} {C_MUTED}({elapsed_ms:.0f} ms){C_RESET}")
-    print(f"{C_MUTED}{'─' * 70}{C_RESET}")
-
-    display_data = safe_output(data)
-    if isinstance(display_data, (dict, list)):
-        formatted = json.dumps(display_data, indent=4)
-    else:
-        formatted = str(display_data)
-
-    for line in formatted.splitlines():
-        print(f"  {line}")
-
-    print(f"{C_MUTED}{'─' * 70}{C_RESET}")
-
-
-execution_count = 0
-interrupted = False
-
-
-def run_request(title, method, path, headers=None, body=None):
-    global execution_count, interrupted
-    execution_count += 1
-    cell_num = execution_count
-
-    try:
-        config = load_config()
-    except RuntimeError as error:
-        print(C_ERROR + f"[ERROR] {error}")
-        return 0, None
-
-    base_url = config.get("base_url", "").rstrip("/")
-    if not base_url:
-        print(C_ERROR + "[ERROR] base_url is empty in config.json.")
-        return 0, None
-
-    url = f"{base_url}{path}"
-
-    # Let the user know which request is coming before showing its details.
-    try:
-        input(f"\n{C_INFO}[NEXT UP] {title}{C_RESET}\n{C_USER}[ENTER] Show request...{C_RESET}")
-    except KeyboardInterrupt:
-        interrupted = True
-        print(C_WARNING + "\n[CANCELLED] Request was not prepared.")
-        return 0, None
-    except EOFError:
-        print(C_WARNING + "\n[CANCELLED] Request was not prepared.")
-        return 0, None
-
-    print_cell_input(cell_num, title, method, url, headers, body)
-
-    try:
-        input(f"\n{C_USER}[ENTER] Send request...{C_RESET}")
-    except KeyboardInterrupt:
-        interrupted = True
-        print(C_WARNING + "\n[CANCELLED] Request was not sent.")
-        return 0, None
-    except EOFError:
-        print(C_WARNING + "\n[CANCELLED] Request was not sent.")
-        return 0, None
-
-    start = time.perf_counter()
-    try:
-        response = requests.request(
-            method=method,
-            url=url,
-            headers=headers,
-            json=body,
-            timeout=15
+    def __init__(
+        self,
+        base_url: str,
+        timeout: float = 15.0,
+        session: requests.Session | None = None,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+        self.session = session or requests.Session()
+        retry = Retry(
+            total=2,
+            connect=2,
+            read=0,
+            status=1,
+            backoff_factor=0.3,
+            status_forcelist=(502, 503, 504),
+            allowed_methods=frozenset(("GET", "HEAD")),
+            raise_on_status=False,
         )
-        elapsed_ms = (time.perf_counter() - start) * 1000
+        adapter = HTTPAdapter(max_retries=retry)
+        self.session.mount("http://", adapter)
+        self.session.mount("https://", adapter)
 
+    def close(self) -> None:
+        self.session.close()
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        token: str | None = None,
+        body: Any = None,
+    ) -> ApiResponse:
+        url = f"{self.base_url}{path}"
+        start = time.perf_counter()
+        try:
+            response = self.session.request(
+                method=method,
+                url=url,
+                headers=build_headers(token, body),
+                json=body,
+                timeout=self.timeout,
+            )
+        except requests.RequestException as error:
+            elapsed_ms = (time.perf_counter() - start) * 1000
+            return ApiResponse(
+                status=0,
+                elapsed_ms=elapsed_ms,
+                data={"request_error": str(error)},
+                error=str(error),
+            )
+
+        elapsed_ms = (time.perf_counter() - start) * 1000
         try:
             data = response.json()
         except ValueError:
             data = response.text
-
-        print_cell_output(cell_num, response.status_code, elapsed_ms, data)
-        return response.status_code, data
-
-    except KeyboardInterrupt:
-        interrupted = True
-        elapsed_ms = (time.perf_counter() - start) * 1000
-        print(C_WARNING + f"\n[CANCELLED] Request interrupted after {elapsed_ms:.0f} ms.")
-        return 0, None
-    except requests.RequestException as error:
-        elapsed_ms = (time.perf_counter() - start) * 1000
-        print_cell_output(cell_num, 0, elapsed_ms, {"request_error": str(error)})
-        return 0, None
+        return ApiResponse(response.status_code, elapsed_ms, data)
 
 
-def get_credentials():
-    try:
-        config = load_config()
-    except RuntimeError as error:
-        print(C_ERROR + f"[ERROR] {error}")
-        return None
-
-    if not config.get("username") or not config.get("password"):
-        print(C_ERROR + "[ERROR] Add username and password to config.json first.")
-        return None
-
-    return config
+# ---------------------------------------------------------------------------
+# Console output
+# ---------------------------------------------------------------------------
 
 
-def get_user_headers():
-    config = load_config()
-    token = config.get("user_token")
-    if not token:
-        print(C_ERROR + "[ERROR] No user token. Login first.")
-        return None
-    return {"Authorization": f"Bearer {token}"}
+@dataclass(frozen=True)
+class Palette:
+    info: str = ""
+    success: str = ""
+    warning: str = ""
+    error: str = ""
+    user: str = ""
+    muted: str = ""
+    bright: str = ""
+    reset: str = ""
+
+    @classmethod
+    def create(cls, enabled: bool) -> "Palette":
+        if not enabled:
+            return cls()
+        return cls(
+            info=colorama.Fore.CYAN,
+            success=colorama.Fore.GREEN,
+            warning=colorama.Fore.YELLOW,
+            error=colorama.Fore.RED,
+            user=colorama.Fore.LIGHTBLUE_EX,
+            muted=colorama.Fore.LIGHTBLACK_EX,
+            bright=colorama.Style.BRIGHT,
+            reset=colorama.Style.RESET_ALL,
+        )
 
 
-def get_hub_headers():
-    config = load_config()
-    token = config.get("hub_token")
-    if not token:
-        print(C_ERROR + "[ERROR] No hub token. Register a gateway first.")
-        return None
-    return {"Authorization": f"Bearer {token}"}
+class Console:
+    def __init__(self, banner_mode: str, assume_yes: bool = False) -> None:
+        self.banner_mode = banner_mode
+        self.palette = Palette.create(banner_mode != "plain")
+        self.interactive = not assume_yes and sys.stdin.isatty()
 
+    # -- basic output -----------------------------------------------------
+    def _paint(self, message: str, color: str) -> None:
+        if color:
+            print(f"{color}{message}{self.palette.reset}")
+        else:
+            print(message)
 
-def cell_health():
-    run_request("Health Check", "GET", "/health")
+    def info(self, message: str) -> None:
+        self._paint(message, self.palette.info)
 
+    def success(self, message: str) -> None:
+        self._paint(message, self.palette.success)
 
-def cell_register_user():
-    config = get_credentials()
-    if config is None:
-        return
+    def warning(self, message: str) -> None:
+        self._paint(message, self.palette.warning)
 
-    run_request(
-        "Register User",
-        "POST",
-        "/auth/register",
-        body={
-            "username": config["username"],
-            "password": config["password"]
-        }
-    )
+    def error(self, message: str) -> None:
+        self._paint(message, self.palette.error)
 
+    def muted(self, message: str) -> None:
+        self._paint(message, self.palette.muted)
 
-def cell_login_user():
-    config = get_credentials()
-    if config is None:
-        return False
+    def banner(self) -> None:
+        print(render_banner(self.banner_mode))
 
-    status, data = run_request(
-        "User Login",
-        "POST",
-        "/auth/login/user",
-        body={
-            "username": config["username"],
-            "password": config["password"]
-        }
-    )
-
-    if status == 200 and isinstance(data, dict) and data.get("token"):
-        config["user_token"] = data["token"]
-        save_config(config)
-        print(C_SUCCESS + "[SUCCESS] Saved user token to config.json.")
+    # -- prompts ----------------------------------------------------------
+    def pause(self, message: str) -> bool:
+        """Wait for Enter; return False when the user cancels."""
+        if not self.interactive:
+            return True
+        try:
+            input(message)
+        except (KeyboardInterrupt, EOFError):
+            print()
+            self.warning("[CANCELLED]")
+            return False
         return True
 
-    return False
+    def wait(self) -> bool:
+        return self.pause(
+            f"\n{self.palette.muted}Press Enter to continue...{self.palette.reset}"
+        )
+
+    # -- request/response cells ------------------------------------------
+    def show_request(
+        self,
+        cell_num: int,
+        title: str,
+        method: str,
+        url: str,
+        headers: dict[str, str] | None = None,
+        body: Any = None,
+    ) -> None:
+        p = self.palette
+        print(f"\n{p.info}{p.bright}In [{cell_num}]: {title}{p.reset}")
+        print(f"{p.muted}{'─' * 70}{p.reset}")
+        print(f"  {p.bright}{method}{p.reset} {url}")
+
+        if headers:
+            display_headers = {}
+            for key, value in headers.items():
+                if key.lower() == "authorization":
+                    scheme, _, token = value.partition(" ")
+                    display_headers[key] = f"{scheme} {mask_token(token)}"
+                else:
+                    display_headers[key] = value
+            print(f"  {p.muted}Headers:{p.reset} {json.dumps(display_headers)}")
+
+        if body is not None:
+            formatted = json.dumps(redact(body), indent=4, ensure_ascii=False, default=str)
+            indented = "\n".join(f"  {line}" for line in formatted.splitlines())
+            print(f"  {p.muted}Payload:{p.reset}\n{indented}")
+
+        print(f"{p.muted}{'─' * 70}{p.reset}")
+
+    def show_response(self, cell_num: int, response: ApiResponse) -> None:
+        p = self.palette
+        if response.status == 0:
+            color, status_text = p.error, "REQUEST FAILED"
+        elif 200 <= response.status < 300:
+            color, status_text = p.success, f"HTTP {response.status}"
+        elif 400 <= response.status < 500:
+            color, status_text = p.warning, f"HTTP {response.status}"
+        else:
+            color, status_text = p.error, f"HTTP {response.status}"
+
+        print(
+            f"{color}{p.bright}Out[{cell_num}]: {status_text}{p.reset} "
+            f"{p.muted}({response.elapsed_ms:.0f} ms){p.reset}"
+        )
+        print(f"{p.muted}{'─' * 70}{p.reset}")
+
+        display_data = redact(response.data)
+        if isinstance(display_data, (dict, list)):
+            formatted = json.dumps(display_data, indent=4, ensure_ascii=False, default=str)
+        elif display_data == "":
+            formatted = "(empty response)"
+        else:
+            formatted = str(display_data)
+
+        for line in formatted.splitlines():
+            print(f"  {line}")
+        print(f"{p.muted}{'─' * 70}{p.reset}")
 
 
-def cell_register_gateway():
-    config = load_config()
-    headers = get_user_headers()
-    if headers is None:
-        return False
-
-    print(C_WARNING + "[WARNING] This creates a new gateway. Existing devices are not moved to it.")
-    status, data = run_request(
-        "Register Gateway",
-        "POST",
-        "/auth/login/hub",
-        headers=headers
-    )
-
-    if status == 200 and isinstance(data, dict) and data.get("token"):
-        config["hub_token"] = data["token"]
-        config["gateway_id"] = data.get("gateway_id", "")
-        save_config(config)
-        print(C_SUCCESS + "[SUCCESS] Saved hub token and gateway ID to config.json.")
-        print(C_INFO + "[INFO] Add the device and its sensors to TiDB before sending data.")
-        return True
-
-    return False
+# ---------------------------------------------------------------------------
+# Demo operations
+# ---------------------------------------------------------------------------
 
 
-def default_demo_payload(payload_key):
+def default_demo_payload(payload_key: str) -> dict[str, Any]:
     if payload_key == "measurements_payload":
-        return {
-            "1": {
-                "sensor": "light",
-                "value": 350,
-                "unit": "lux"
-            }
-        }
-
+        return {"1": {"sensor": "light", "value": 350, "unit": "lux"}}
     if payload_key == "alerts_payload":
         return {
             "1": {
                 "alert_type": "demo_alert",
-                "description": "Demo alert generated by MITM-CLI",
-                "severity": "warning"
+                "description": "Demo alert generated by ShowCase",
+                "severity": "warning",
             }
         }
+    raise ValueError(f"Unknown payload key: {payload_key}")
 
-    return {}
 
-
-def send_sensor_data(action, title, payload_key):
-    config = load_config()
-    headers = get_hub_headers()
-    if headers is None:
-        return False
-
-    payloads = config.get(payload_key)
-    if not isinstance(payloads, dict) or not payloads:
-        payloads = default_demo_payload(payload_key)
-        if not payloads:
-            print(C_ERROR + f"[ERROR] No default payload is available for {payload_key}.")
-            return False
-
-        config[payload_key] = payloads
-        save_config(config)
-        print(C_WARNING + f"[INFO] {payload_key} was empty. Added a demo payload to config.json.")
-        if payload_key == "measurements_payload":
-            print(C_WARNING + "[INFO] Make sure this sensor exists in TiDB with the configured unit before sending.")
-
-    body = {
+def build_sensor_envelope(
+    action: str, device_id: str, payloads: dict[str, Any]
+) -> dict[str, Any]:
+    return {
         "version": "1.0",
         "request_id": str(uuid.uuid4()),
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "device": {
-            "id": config.get("device_id", "")
-        },
+        "device": {"id": device_id},
         "action": action,
-        "payloads": payloads
+        "payloads": payloads,
     }
 
-    if not body["device"]["id"]:
-        print(C_ERROR + "[ERROR] device_id is empty in config.json.")
+
+class ShowcaseApp:
+    def __init__(
+        self,
+        config: Config,
+        client: MitmClient,
+        console: Console,
+        config_path: Path,
+    ) -> None:
+        self.config = config
+        self.client = client
+        self.console = console
+        self.config_path = config_path
+        self.execution_count = 0
+
+    @property
+    def palette(self) -> Palette:
+        return self.console.palette
+
+    # -- helpers ----------------------------------------------------------
+    def _save(self) -> bool:
+        try:
+            save_config(self.config, self.config_path)
+            return True
+        except ConfigError as error:
+            self.console.error(f"[ERROR] {error}")
+            return False
+
+    def _require_credentials(self) -> bool:
+        if not self.config.username or not self.config.password:
+            self.console.error(
+                "[ERROR] Add username and password to config.json, or set "
+                "MITM_USERNAME and MITM_PASSWORD."
+            )
+            return False
+        return True
+
+    def _require_user_token(self) -> str | None:
+        if not self.config.user_token:
+            self.console.error("[ERROR] No user token. Login first.")
+            return None
+        return self.config.user_token
+
+    def _require_hub_token(self) -> str | None:
+        if not self.config.hub_token:
+            self.console.error("[ERROR] No hub token. Register a gateway first.")
+            return None
+        return self.config.hub_token
+
+    def _payload_for(self, attribute: str) -> dict[str, Any]:
+        payloads = getattr(self.config, attribute)
+        if isinstance(payloads, dict) and payloads:
+            return payloads
+
+        payloads = default_demo_payload(attribute)
+        setattr(self.config, attribute, payloads)
+        self.console.warning(
+            f"[INFO] {attribute} was empty. Added a demo payload to config.json."
+        )
+        if attribute == "measurements_payload":
+            self.console.warning(
+                "[INFO] Make sure this sensor exists in TiDB with the configured "
+                "unit before sending."
+            )
+        self._save()
+        return payloads
+
+    def run_request(
+        self,
+        title: str,
+        method: str,
+        path: str,
+        token: str | None = None,
+        body: Any = None,
+    ) -> ApiResponse | None:
+        """Preview, confirm and send one request.  None means cancelled."""
+        p = self.palette
+        prompt = (
+            f"\n{p.info}[NEXT UP] {title}{p.reset}\n"
+            f"{p.user}[ENTER] Show request...{p.reset}"
+        )
+        if not self.console.pause(prompt):
+            return None
+
+        self.execution_count += 1
+        cell_num = self.execution_count
+        url = f"{self.client.base_url}{path}"
+        self.console.show_request(
+            cell_num, title, method, url, build_headers(token, body), body
+        )
+
+        if not self.console.pause(f"\n{p.user}[ENTER] Send request...{p.reset}"):
+            return None
+
+        response = self.client.request(method, path, token=token, body=body)
+        self.console.show_response(cell_num, response)
+        return response
+
+    # -- individual commands ---------------------------------------------
+    def health(self) -> bool:
+        response = self.run_request("Health Check", "GET", "/health")
+        return response is not None and response.ok
+
+    def register_user(self) -> bool:
+        if not self._require_credentials():
+            return False
+        response = self.run_request(
+            "Register User",
+            "POST",
+            "/auth/register",
+            body={
+                "username": self.config.username,
+                "password": self.config.password,
+            },
+        )
+        if response is None:
+            return False
+        if response.ok:
+            self.console.success("[SUCCESS] User registered.")
+            return True
+        self.console.error("[ERROR] Registration failed. See the response above.")
         return False
 
-    status, _ = run_request(
-        title,
-        "POST",
-        "/api/sensor-data",
-        headers=headers,
-        body=body
-    )
-    return 200 <= status < 300
+    def login_user(self) -> bool:
+        if not self._require_credentials():
+            return False
+        response = self.run_request(
+            "User Login",
+            "POST",
+            "/auth/login/user",
+            body={
+                "username": self.config.username,
+                "password": self.config.password,
+            },
+        )
+        if response is None:
+            return False
+
+        token = response.data.get("token") if isinstance(response.data, dict) else None
+        if response.ok and isinstance(token, str) and token:
+            self.config.user_token = token
+            if self._save():
+                self.console.success("[SUCCESS] Saved user token to config.json.")
+            return True
+
+        self.console.error(
+            "[ERROR] Login failed. Check your credentials and the response above."
+        )
+        return False
+
+    def register_gateway(self) -> bool:
+        token = self._require_user_token()
+        if token is None:
+            return False
+
+        self.console.warning(
+            "[WARNING] This creates a new gateway. Existing devices are not moved to it."
+        )
+        response = self.run_request(
+            "Register Gateway", "POST", "/auth/login/hub", token=token
+        )
+        if response is None:
+            return False
+
+        data = response.data if isinstance(response.data, dict) else {}
+        hub_token = data.get("token")
+        if response.ok and isinstance(hub_token, str) and hub_token:
+            self.config.hub_token = hub_token
+            self.config.gateway_id = str(data.get("gateway_id", "") or "")
+            if self._save():
+                self.console.success(
+                    "[SUCCESS] Saved hub token and gateway ID to config.json."
+                )
+            self.console.info(
+                "[INFO] Add the device and its sensors to TiDB before sending data."
+            )
+            return True
+
+        self.console.error(
+            "[ERROR] Gateway registration failed. See the response above."
+        )
+        return False
+
+    def send_measurements(self) -> bool:
+        return self._send_sensor_data(
+            "sensor.measurement",
+            "Send Sensor Measurements (DMZ -> Worker -> TiDB)",
+            "measurements_payload",
+        )
+
+    def send_alerts(self) -> bool:
+        return self._send_sensor_data(
+            "sensor.alert",
+            "Send Sensor Alerts (DMZ -> Worker -> TiDB)",
+            "alerts_payload",
+        )
+
+    def _send_sensor_data(self, action: str, title: str, attribute: str) -> bool:
+        token = self._require_hub_token()
+        if token is None:
+            return False
+        if not self.config.device_id:
+            self.console.error("[ERROR] device_id is empty in config.json.")
+            return False
+
+        body = build_sensor_envelope(
+            action, self.config.device_id, self._payload_for(attribute)
+        )
+        response = self.run_request(
+            title, "POST", "/api/sensor-data", token=token, body=body
+        )
+        return response is not None and response.ok
+
+    def get_measurements(self) -> bool:
+        return self._get_sensor_data(
+            "sensor.measurement", "Read Measurements (Tkinter -> Worker -> TiDB)"
+        )
+
+    def get_alerts(self) -> bool:
+        return self._get_sensor_data(
+            "sensor.alert", "Read Alerts (Tkinter -> Worker -> TiDB)"
+        )
+
+    def _get_sensor_data(self, action: str, title: str) -> bool:
+        token = self._require_user_token()
+        if token is None:
+            return False
+        if not self.config.gateway_id:
+            self.console.error("[ERROR] No gateway_id. Register a gateway first.")
+            return False
+        if not self.config.device_id:
+            self.console.error("[ERROR] device_id is empty in config.json.")
+            return False
+
+        body = {
+            "version": "1.0",
+            "action": action,
+            "gateway_id": self.config.gateway_id,
+            "device": {"id": self.config.device_id},
+            "limit": self.config.limit,
+        }
+        response = self.run_request(
+            title, "POST", "/api/get-data", token=token, body=body
+        )
+        return response is not None and response.ok
+
+    def show_config(self) -> None:
+        p = self.palette
+        print(f"\n{p.bright}Effective configuration ({self.config_path}):{p.reset}")
+        print(json.dumps(masked_config(self.config), indent=4, ensure_ascii=False))
+        print(
+            f"{p.muted}Environment variables override the file; "
+            f"tokens are refreshed by login/gateway commands.{p.reset}"
+        )
+
+    # -- full demo --------------------------------------------------------
+    def run_full_demo(self) -> bool:
+        c = self.console
+        c.info("[DEMO] Starting full MITM loop.")
+        c.info(
+            "[DEMO] The CLI sends sample data to the Worker, stores it in TiDB, "
+            "then reads it back."
+        )
+        c.warning("[INFO] The device and its sensors must already exist in TiDB.")
+
+        if not self._require_credentials():
+            c.error("[STOPPED] Credentials are required for the full demo.")
+            return False
+
+        if not self.health():
+            c.error("[STOPPED] Health check failed.")
+            return False
+
+        if not self.login_user():
+            c.error("[STOPPED] User login failed.")
+            return False
+
+        if not self.config.hub_token or not self.config.gateway_id:
+            c.info("[DEMO] No saved gateway found. Registering one now.")
+            if not self.register_gateway():
+                c.error("[STOPPED] Gateway registration failed.")
+                return False
+        else:
+            c.info("[INFO] Reusing the saved gateway. No new gateway will be created.")
+
+        steps = (
+            (
+                "1/4",
+                "Sending a fake sensor measurement.",
+                self.send_measurements,
+                "Measurement sending failed. Check that the device and sensor "
+                "exist in TiDB and that the sensor unit matches.",
+            ),
+            (
+                "2/4",
+                "Sending a fake sensor alert.",
+                self.send_alerts,
+                "Alert sending failed. Check that the device exists and is "
+                "linked to this gateway.",
+            ),
+            (
+                "3/4",
+                "Reading stored measurements back from TiDB.",
+                self.get_measurements,
+                "Reading measurements failed.",
+            ),
+            (
+                "4/4",
+                "Reading stored alerts back from TiDB.",
+                self.get_alerts,
+                "Reading alerts failed.",
+            ),
+        )
+
+        for number, description, action, failure_message in steps:
+            c.info(f"\n[DEMO] {number} - {description}")
+            if not action():
+                c.error(f"[STOPPED] {failure_message}")
+                return False
+
+        c.success("\n[DEMO] Full loop completed successfully.")
+        c.success(
+            "[DEMO] Sample data was sent to the Worker, stored in TiDB, and read back."
+        )
+        return True
 
 
-def cell_send_measurements():
-    return send_sensor_data(
-        "sensor.measurement",
-        "Send Sensor Measurements (DMZ -> Worker -> TiDB)",
-        "measurements_payload"
-    )
+# ---------------------------------------------------------------------------
+# CLI / interactive menu
+# ---------------------------------------------------------------------------
 
 
-def cell_send_alerts():
-    return send_sensor_data(
-        "sensor.alert",
-        "Send Sensor Alerts (DMZ -> Worker -> TiDB)",
-        "alerts_payload"
-    )
+def menu_items(app: ShowcaseApp) -> list[tuple[str, str, Callable[[], Any]]]:
+    return [
+        ("1", "Demonstrate the full loop", app.run_full_demo),
+        ("2", "Check server health", app.health),
+        ("3", "Register user", app.register_user),
+        ("4", "Login user", app.login_user),
+        ("5", "Register gateway", app.register_gateway),
+        ("6", "Send sensor measurements", app.send_measurements),
+        ("7", "Send sensor alerts", app.send_alerts),
+        ("8", "Retrieve measurements", app.get_measurements),
+        ("9", "Retrieve alerts", app.get_alerts),
+    ]
 
 
-def get_sensor_data(action, title):
-    config = load_config()
-    headers = get_user_headers()
-    if headers is None:
+def clear_terminal() -> None:
+    if not sys.stdout.isatty():
         return
+    os.system("cls" if os.name == "nt" else "clear")
 
-    if not config.get("gateway_id"):
-        print(C_ERROR + "[ERROR] No gateway_id. Register a gateway first.")
-        return
 
-    body = {
-        "version": "1.0",
-        "action": action,
-        "gateway_id": config["gateway_id"],
-        "device": {
-            "id": config.get("device_id", "")
-        },
-        "limit": config.get("limit", 50)
+def print_menu(app: ShowcaseApp) -> None:
+    p = app.console.palette
+    config = app.config
+    print(f"\n{p.bright}=== MITM-CLI ==={p.reset}")
+    print(
+        f"Target: {p.info}{config.base_url}{p.reset} | "
+        f"Device: {p.info}{config.device_id or '(not set)'}{p.reset}"
+    )
+    print(
+        f"Tokens: user={p.warning}{mask_token(config.user_token)}{p.reset} | "
+        f"hub={p.warning}{mask_token(config.hub_token)}{p.reset}\n"
+    )
+    for key, label, _ in menu_items(app):
+        print(f"  [{p.user}{key}{p.reset}] {label}")
+    print(f"  [{p.user}c{p.reset}] View effective config")
+    print(f"  [{p.user}0{p.reset}] Exit")
+
+
+def run_menu(app: ShowcaseApp) -> int:
+    if not sys.stdin.isatty():
+        app.console.error(
+            "[ERROR] No command provided and stdin is not interactive."
+        )
+        app.console.info("Run 'python main.py --help' to see available commands.")
+        return 2
+
+    actions = {key: action for key, _, action in menu_items(app)}
+    while True:
+        clear_terminal()
+        app.console.banner()
+        print_menu(app)
+
+        try:
+            choice = input(
+                f"\n{app.console.palette.user}Select an option: "
+                f"{app.console.palette.reset}"
+            ).strip().lower()
+        except KeyboardInterrupt:
+            print()
+            continue
+        except EOFError:
+            print()
+            break
+
+        if choice in ("0", "q", "exit"):
+            break
+        if choice == "c":
+            app.show_config()
+        elif choice in actions:
+            actions[choice]()
+        else:
+            app.console.error("[ERROR] Unknown option.")
+
+        app.console.wait()
+
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="showcase",
+        description=(
+            "Demonstrate the MITM server API: authenticate, register a gateway, "
+            "send sensor data, and read it back."
+        ),
+        epilog=(
+            "examples:\n"
+            "  python main.py                    interactive menu\n"
+            "  python main.py --yes demo         run the full loop without prompts\n"
+            "  python main.py health             run one step\n"
+            "  python main.py --base-url http://localhost:8787 health\n"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=Path(os.environ.get("MITM_CONFIG") or DEFAULT_CONFIG_PATH),
+        help="path to config.json (default: %(default)s)",
+    )
+    parser.add_argument("--base-url", help="override base_url for this run")
+    parser.add_argument("--device-id", help="override device_id for this run")
+    parser.add_argument(
+        "--timeout", type=float, help="request timeout in seconds (default: from config)"
+    )
+    parser.add_argument(
+        "-y",
+        "--yes",
+        action="store_true",
+        help="do not ask for confirmation before sending requests",
+    )
+    parser.add_argument(
+        "--color",
+        choices=("auto", "always", "never"),
+        default="auto",
+        help="colour output (default: auto)",
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {__version__}"
+    )
+
+    subparsers = parser.add_subparsers(dest="command", metavar="COMMAND")
+    commands = {
+        "demo": "run the full demonstration loop",
+        "health": "check server health",
+        "register": "register a user",
+        "login": "log in and save the user token",
+        "gateway": "register a gateway and save the hub token",
+        "send-measurements": "send the configured measurement payload",
+        "send-alerts": "send the configured alert payload",
+        "get-measurements": "read stored measurements",
+        "get-alerts": "read stored alerts",
+        "config": "show the effective configuration (secrets masked)",
     }
-
-    if not body["device"]["id"]:
-        print(C_ERROR + "[ERROR] device_id is empty in config.json.")
-        return
-
-    status, _ = run_request(
-        title,
-        "POST",
-        "/api/get-data",
-        headers=headers,
-        body=body
-    )
-    return 200 <= status < 300
+    for name, help_text in commands.items():
+        subparsers.add_parser(name, help=help_text)
+    return parser
 
 
-def cell_get_measurements():
-    return get_sensor_data(
-        "sensor.measurement",
-        "Read Measurements (Tkinter -> Worker -> TiDB)"
-    )
+def _show_config(app: ShowcaseApp) -> bool:
+    app.show_config()
+    return True
 
 
-def cell_get_alerts():
-    return get_sensor_data(
-        "sensor.alert",
-        "Read Alerts (Tkinter -> Worker -> TiDB)"
-    )
-
-
-def show_config():
-    try:
-        config = load_config()
-    except RuntimeError as error:
-        print(C_ERROR + f"[ERROR] {error}")
-        return
-
-    display = dict(config)
-    display["password"] = "********" if config.get("password") else "(empty)"
-    display["user_token"] = mask_token(config.get("user_token", ""))
-    display["hub_token"] = mask_token(config.get("hub_token", ""))
-
-    print(f"\n{colorama.Style.BRIGHT}Current config.json:{C_RESET}")
-    print(json.dumps(display, indent=4))
-
-
-def run_full_demo():
-    print(C_INFO + "[DEMO] Starting full MITM-CLI loop.")
-    print(C_INFO + "[DEMO] The CLI sends sample data to the Worker, stores it in TiDB, then reads it back.")
-    print(C_WARNING + "[INFO] The device and its sensors must already exist in TiDB.")
-
-    status, _ = run_request("Health Check", "GET", "/health")
-    if status != 200:
-        print(C_ERROR + "[STOPPED] Health check failed.")
-        return
-
-    if not cell_login_user():
-        print(C_ERROR + "[STOPPED] User login failed.")
-        return
-
-    config = load_config()
-    if not config.get("hub_token") or not config.get("gateway_id"):
-        print(C_INFO + "[DEMO] No saved gateway found. Registering one now.")
-        if not cell_register_gateway():
-            print(C_ERROR + "[STOPPED] Gateway registration failed.")
-            return
-    else:
-        print(C_INFO + "[INFO] Reusing the saved gateway. No new gateway will be created.")
-
-    config = load_config()
-    if not isinstance(config.get("measurements_payload"), dict) or not config["measurements_payload"]:
-        config["measurements_payload"] = default_demo_payload("measurements_payload")
-        save_config(config)
-        print(C_WARNING + "[INFO] Added a sample light measurement to config.json (350 lux).")
-        print(C_WARNING + "[INFO] Make sure the 'light' sensor exists in TiDB with unit 'lux'.")
-
-    if not isinstance(config.get("alerts_payload"), dict) or not config["alerts_payload"]:
-        config["alerts_payload"] = default_demo_payload("alerts_payload")
-        save_config(config)
-        print(C_WARNING + "[INFO] Added a sample warning alert to config.json.")
-
-    print(C_INFO + "\n[DEMO] 1/4 - Sending a fake sensor measurement.")
-    if not cell_send_measurements():
-        print(C_ERROR + "[STOPPED] Measurement sending failed. Check that the device and sensor exist in TiDB and that the sensor unit matches.")
-        return
-
-    print(C_INFO + "\n[DEMO] 2/4 - Sending a fake sensor alert.")
-    if not cell_send_alerts():
-        print(C_ERROR + "[STOPPED] Alert sending failed. Check that the device exists and is linked to this gateway.")
-        return
-
-    print(C_INFO + "\n[DEMO] 3/4 - Reading stored measurements back from TiDB.")
-    if not cell_get_measurements():
-        print(C_ERROR + "[STOPPED] Reading measurements failed.")
-        return
-
-    print(C_INFO + "\n[DEMO] 4/4 - Reading stored alerts back from TiDB.")
-    if not cell_get_alerts():
-        print(C_ERROR + "[STOPPED] Reading alerts failed.")
-        return
-
-    print(C_SUCCESS + "\n[DEMO] Full loop completed successfully.")
-    print(C_SUCCESS + "[DEMO] Sample data was sent to the Worker, stored in TiDB, and read back.")
-
-CELLS = {
-    "2": ("Check server health", cell_health),
-    "3": ("Register user", cell_register_user),
-    "4": ("Login user", cell_login_user),
-    "5": ("Register gateway", cell_register_gateway),
-    "6": ("Send sensor measurements", cell_send_measurements),
-    "7": ("Send sensor alerts", cell_send_alerts),
-    "8": ("Retrieve measurements", cell_get_measurements),
-    "9": ("Retrieve alerts", cell_get_alerts),
+COMMANDS: dict[str, Callable[[ShowcaseApp], bool]] = {
+    "demo": lambda app: app.run_full_demo(),
+    "health": lambda app: app.health(),
+    "register": lambda app: app.register_user(),
+    "login": lambda app: app.login_user(),
+    "gateway": lambda app: app.register_gateway(),
+    "send-measurements": lambda app: app.send_measurements(),
+    "send-alerts": lambda app: app.send_alerts(),
+    "get-measurements": lambda app: app.get_measurements(),
+    "get-alerts": lambda app: app.get_alerts(),
+    "config": _show_config,
 }
 
 
-def print_menu():
-    try:
-        config = load_config()
-    except RuntimeError as error:
-        print(C_ERROR + f"[ERROR] {error}")
-        return
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
 
-    print(f"\n{colorama.Style.BRIGHT}=== MITM-CLI ==={C_RESET}")
-    print(f"Target: {C_INFO}{config.get('base_url', '')}{C_RESET} | Device: {C_INFO}{config.get('device_id', '')}{C_RESET}")
-    print(f"Tokens: user={C_WARNING}{mask_token(config.get('user_token', ''))}{C_RESET} | hub={C_WARNING}{mask_token(config.get('hub_token', ''))}{C_RESET}\n")
-
-    print(f"  [{C_USER}1{C_RESET}] Demonstrate the full loop")
-    for key, (label, _) in CELLS.items():
-        print(f"  [{C_USER}{key}{C_RESET}] {label}")
-    print(f"  [{C_USER}c{C_RESET}] View config.json")
-    print(f"  [{C_USER}0{C_RESET}] Exit")
-
-
-def main():
-    global interrupted
+    colorama.init()
+    console = Console(detect_banner_mode(args.color), assume_yes=args.yes)
 
     try:
-        load_config()
-    except RuntimeError as error:
-        print(C_ERROR + f"[ERROR] {error}")
-        return
+        config, created = load_config(args.config)
+        if args.base_url is not None:
+            config.base_url = args.base_url
+        if args.device_id is not None:
+            config.device_id = args.device_id
+        if args.timeout is not None:
+            config.timeout = args.timeout
+        validate_config(config)
+    except ConfigError as error:
+        console.error(f"[ERROR] {error}")
+        return 2
 
-    while True:
-        clear_terminal()
-        print_banner()
-        print_menu()
+    if created:
+        console.warning(
+            f"[INFO] Created {args.config}. Fill in your username and password, "
+            "or set MITM_USERNAME and MITM_PASSWORD."
+        )
 
+    client = MitmClient(config.base_url, config.timeout)
+    app = ShowcaseApp(config, client, console, args.config)
+
+    try:
+        if args.command is None:
+            return run_menu(app)
+        return 0 if COMMANDS[args.command](app) else 1
+    except KeyboardInterrupt:
+        console.warning("\n[CANCELLED] Interrupted.")
+        return 130
+    except BrokenPipeError:
+        # Downstream closed the pipe (e.g. ``showcase ... | head``).  Exit
+        # quietly like other Unix tools instead of printing a traceback.
         try:
-            choice = input(f"\n{C_USER}Select an option: {C_RESET}").strip().lower()
-        except KeyboardInterrupt:
-            print()
-            continue
-        except EOFError:
-            print()
-            break
-
-        if choice == "0":
-            break
-        elif choice == "1":
-            run_full_demo()
-        elif choice == "c":
-            show_config()
-        elif choice in CELLS:
-            CELLS[choice][1]()
-        else:
-            print(C_ERROR + "[ERROR] Unknown option.")
-
-        if interrupted:
-            interrupted = False
-            continue
-
-        try:
-            input(f"\n{C_MUTED}Press Enter to continue...{C_RESET}")
-        except KeyboardInterrupt:
-            print()
-            interrupted = False
-            continue
-        except EOFError:
-            print()
-            break
+            sys.stdout.close()
+        except OSError:
+            pass
+        return 0
+    finally:
+        client.close()
 
 
 if __name__ == "__main__":
-    main()
+    # Exit quietly when a downstream consumer closes the pipe early.
+    try:
+        sys.exit(main())
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        sys.exit(0)
