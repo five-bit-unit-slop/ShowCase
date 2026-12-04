@@ -665,7 +665,7 @@ class ShowcaseApp:
 
     # -- individual commands ---------------------------------------------
     def health(self) -> bool:
-        response = self.run_request("Health Check", "GET", "/health")
+        response = self.run_request("Health Check", "GET", "/health/live")
         return response is not None and response.ok
 
     def register_user(self) -> bool:
