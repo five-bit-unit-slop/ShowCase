@@ -25,7 +25,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 
 APP_DIR = Path(__file__).resolve().parent
 DEFAULT_CONFIG_PATH = APP_DIR / "config.json"
@@ -127,8 +127,11 @@ class Config:
     base_url: str = DEFAULT_BASE_URL
     username: str = ""
     password: str = ""
+    activation_code: str = ""
     user_token: str = ""
     hub_token: str = ""
+    user_token_expires_at: str = ""
+    hub_token_expires_at: str = ""
     gateway_id: str = ""
     device_id: str = "pico-001"
     limit: int = 50
@@ -159,6 +162,7 @@ ENV_OVERRIDES = {
     "MITM_BASE_URL": "base_url",
     "MITM_USERNAME": "username",
     "MITM_PASSWORD": "password",
+    "MITM_ACTIVATION_CODE": "activation_code",
     "MITM_USER_TOKEN": "user_token",
     "MITM_HUB_TOKEN": "hub_token",
     "MITM_GATEWAY_ID": "gateway_id",
@@ -180,20 +184,29 @@ def validate_config(config: Config) -> None:
     for name in (
         "username",
         "password",
+        "activation_code",
         "user_token",
         "hub_token",
+        "user_token_expires_at",
+        "hub_token_expires_at",
         "gateway_id",
         "device_id",
     ):
         if not isinstance(getattr(config, name), str):
             raise ConfigError(f"{name} must be a string.")
 
+    # Server normalises activation codes to upper-case; do the same here so
+    # the saved value matches what the server expects.
+    if config.activation_code:
+        config.activation_code = config.activation_code.strip().upper()
+
     try:
         config.limit = int(config.limit)
     except (TypeError, ValueError) as error:
         raise ConfigError("limit must be an integer.") from error
-    if not 1 <= config.limit <= 1000:
-        raise ConfigError("limit must be between 1 and 1000.")
+    # /api/get-data only accepts 1..100 (server rejects anything else).
+    if not 1 <= config.limit <= 100:
+        raise ConfigError("limit must be between 1 and 100.")
 
     try:
         config.timeout = float(config.timeout)
@@ -272,6 +285,7 @@ def redact(value: Any) -> Any:
     """Return a copy of a JSON-like value with secrets masked for display."""
     sensitive = {
         "password",
+        "activation_code",
         "token",
         "access_token",
         "refresh_token",
@@ -282,7 +296,10 @@ def redact(value: Any) -> Any:
         result = {}
         for key, item in value.items():
             if isinstance(key, str) and key.lower() in sensitive and isinstance(item, str):
-                result[key] = "********" if key.lower() == "password" else mask_token(item)
+                if key.lower() in ("password", "activation_code"):
+                    result[key] = "********"
+                else:
+                    result[key] = mask_token(item)
             else:
                 result[key] = redact(item)
         return result
@@ -294,6 +311,7 @@ def redact(value: Any) -> Any:
 def masked_config(config: Config) -> dict[str, Any]:
     display = redact(config.to_dict())
     display["password"] = "********" if config.password else "(empty)"
+    display["activation_code"] = "********" if config.activation_code else "(empty)"
     display["user_token"] = mask_token(config.user_token)
     display["hub_token"] = mask_token(config.hub_token)
     return display
@@ -326,6 +344,21 @@ def build_headers(token: str | None = None, body: Any = None) -> dict[str, str]:
     if body is not None:
         headers["Content-Type"] = "application/json"
     return headers
+
+
+def _status_hint(status: int) -> str | None:
+    """Return a short, friendly explanation for common server status codes."""
+    hints = {
+        401: "Check your token — it may be expired or revoked. Try logging in again.",
+        403: "Forbidden — hub limit (max 3 gateways) or gateway inactive.",
+        404: "Not found — device/sensor/gateway does not exist. There is no device-creation endpoint yet.",
+        409: "Conflict — username already exists, or hub limit reached on rotate.",
+        413: "Request body too large (max 64 KB).",
+        422: "Validation failed — check sensor unit matches TiDB, or severity is info/warning/critical.",
+        423: "Feature disabled on server (allow_login / allow_registration / allow_sensor_* flag).",
+        429: "Rate limited — wait 60s and retry (auth: 60/min, api: 120/min).",
+    }
+    return hints.get(status)
 
 
 class MitmClient:
@@ -661,15 +694,39 @@ class ShowcaseApp:
 
         response = self.client.request(method, path, token=token, body=body)
         self.console.show_response(cell_num, response)
+        hint = _status_hint(response.status)
+        if hint and not response.ok:
+            self.console.warning(f"[HINT] {hint}")
         return response
 
     # -- individual commands ---------------------------------------------
     def health(self) -> bool:
-        response = self.run_request("Health Check", "GET", "/health/live")
+        response = self.run_request("Health Check (liveness)", "GET", "/health/live")
+        return response is not None and response.ok
+
+    def health_full(self) -> bool:
+        """Authenticated DB health check (GET /health, cached 15s server-side)."""
+        token = self._require_user_token()
+        if token is None:
+            # /health also accepts a hub token via loginValidation, but the
+            # user token is the documented choice — fall back gracefully.
+            token = self._require_hub_token()
+            if token is None:
+                return False
+        response = self.run_request(
+            "Health Check (full, DB)", "GET", "/health", token=token
+        )
         return response is not None and response.ok
 
     def register_user(self) -> bool:
         if not self._require_credentials():
+            return False
+        if not self.config.activation_code:
+            self.console.error(
+                "[ERROR] activation_code is empty. Add it to config.json, or set "
+                "MITM_ACTIVATION_CODE. Format: XXXX-XXXX-XXXX (e.g. ABCD-1234-EFGH). "
+                "Registration requires a valid, unused activation code."
+            )
             return False
         response = self.run_request(
             "Register User",
@@ -678,12 +735,17 @@ class ShowcaseApp:
             body={
                 "username": self.config.username,
                 "password": self.config.password,
+                "activation_code": self.config.activation_code,
             },
         )
         if response is None:
             return False
         if response.ok:
             self.console.success("[SUCCESS] User registered.")
+            # The activation code is consumed server-side; clear it locally so
+            # it is not accidentally reused.
+            self.config.activation_code = ""
+            self._save()
             return True
         self.console.error("[ERROR] Registration failed. See the response above.")
         return False
@@ -706,8 +768,15 @@ class ShowcaseApp:
         token = response.data.get("token") if isinstance(response.data, dict) else None
         if response.ok and isinstance(token, str) and token:
             self.config.user_token = token
+            expires_at = response.data.get("expires_at") if isinstance(response.data, dict) else None
+            if isinstance(expires_at, str) and expires_at:
+                self.config.user_token_expires_at = expires_at
             if self._save():
                 self.console.success("[SUCCESS] Saved user token to config.json.")
+                if self.config.user_token_expires_at:
+                    self.console.info(
+                        f"[INFO] User token expires at {self.config.user_token_expires_at}."
+                    )
             return True
 
         self.console.error(
@@ -734,10 +803,17 @@ class ShowcaseApp:
         if response.ok and isinstance(hub_token, str) and hub_token:
             self.config.hub_token = hub_token
             self.config.gateway_id = str(data.get("gateway_id", "") or "")
+            expires_at = data.get("expires_at")
+            if isinstance(expires_at, str) and expires_at:
+                self.config.hub_token_expires_at = expires_at
             if self._save():
                 self.console.success(
                     "[SUCCESS] Saved hub token and gateway ID to config.json."
                 )
+                if self.config.hub_token_expires_at:
+                    self.console.info(
+                        f"[INFO] Hub token expires at {self.config.hub_token_expires_at}."
+                    )
             self.console.info(
                 "[INFO] Add the device and its sensors to TiDB before sending data."
             )
@@ -746,6 +822,97 @@ class ShowcaseApp:
         self.console.error(
             "[ERROR] Gateway registration failed. See the response above."
         )
+        return False
+
+    def list_gateways(self) -> bool:
+        token = self._require_user_token()
+        if token is None:
+            return False
+        response = self.run_request(
+            "List Gateways", "POST", "/auth/gateway/list", token=token
+        )
+        return response is not None and response.ok
+
+    def revoke_gateway(self, gateway_id: str | None = None) -> bool:
+        token = self._require_user_token()
+        if token is None:
+            return False
+        target = gateway_id or self.config.gateway_id
+        if not target:
+            self.console.error(
+                "[ERROR] No gateway_id. Set gateway_id in config.json or pass "
+                "--gateway-id."
+            )
+            return False
+        self.console.warning(
+            "[WARNING] Revoking disables this gateway immediately. "
+            "Its hub token stops working."
+        )
+        response = self.run_request(
+            "Revoke Gateway",
+            "POST",
+            "/auth/gateway/revoke",
+            token=token,
+            body={"gateway_id": target},
+        )
+        if response is None:
+            return False
+        if response.ok:
+            self.console.success("[SUCCESS] Gateway revoked.")
+            if target == self.config.gateway_id:
+                self.config.hub_token = ""
+                self.config.hub_token_expires_at = ""
+                self.config.gateway_id = ""
+                self._save()
+                self.console.info(
+                    "[INFO] Cleared the revoked gateway from config.json."
+                )
+            return True
+        self.console.error("[ERROR] Gateway revoke failed. See the response above.")
+        return False
+
+    def rotate_gateway(self, gateway_id: str | None = None) -> bool:
+        token = self._require_user_token()
+        if token is None:
+            return False
+        target = gateway_id or self.config.gateway_id
+        if not target:
+            self.console.error(
+                "[ERROR] No gateway_id. Set gateway_id in config.json or pass "
+                "--gateway-id."
+            )
+            return False
+        self.console.warning(
+            "[WARNING] Rotating issues a new hub token. The old hub token "
+            "stops working immediately."
+        )
+        response = self.run_request(
+            "Rotate Gateway Token",
+            "POST",
+            "/auth/gateway/rotate",
+            token=token,
+            body={"gateway_id": target},
+        )
+        if response is None:
+            return False
+        data = response.data if isinstance(response.data, dict) else {}
+        new_token = data.get("token")
+        if response.ok and isinstance(new_token, str) and new_token:
+            self.config.hub_token = new_token
+            self.config.gateway_id = str(data.get("gateway_id", target) or target)
+            expires_at = data.get("expires_at")
+            if isinstance(expires_at, str) and expires_at:
+                self.config.hub_token_expires_at = expires_at
+            if self._save():
+                self.console.success(
+                    "[SUCCESS] Saved rotated hub token to config.json."
+                )
+                if self.config.hub_token_expires_at:
+                    self.console.info(
+                        f"[INFO] New hub token expires at {self.config.hub_token_expires_at}."
+                    )
+            return True
+        self.console.error("[ERROR] Gateway rotate failed. See the response above.")
         return False
 
     def send_measurements(self) -> bool:
@@ -829,6 +996,10 @@ class ShowcaseApp:
             "then reads it back."
         )
         c.warning("[INFO] The device and its sensors must already exist in TiDB.")
+        c.info(
+            "[INFO] Demo uses login (not register), so no activation code is needed. "
+            "Use 'register' separately if you need a new account."
+        )
 
         if not self._require_credentials():
             c.error("[STOPPED] Credentials are required for the full demo.")
@@ -900,14 +1071,18 @@ class ShowcaseApp:
 def menu_items(app: ShowcaseApp) -> list[tuple[str, str, Callable[[], Any]]]:
     return [
         ("1", "Demonstrate the full loop", app.run_full_demo),
-        ("2", "Check server health", app.health),
-        ("3", "Register user", app.register_user),
-        ("4", "Login user", app.login_user),
-        ("5", "Register gateway", app.register_gateway),
-        ("6", "Send sensor measurements", app.send_measurements),
-        ("7", "Send sensor alerts", app.send_alerts),
-        ("8", "Retrieve measurements", app.get_measurements),
-        ("9", "Retrieve alerts", app.get_alerts),
+        ("2", "Check server health (liveness)", app.health),
+        ("3", "Check server health (full DB, auth)", app.health_full),
+        ("4", "Register user (needs activation code)", app.register_user),
+        ("5", "Login user", app.login_user),
+        ("6", "Register gateway", app.register_gateway),
+        ("7", "List gateways", app.list_gateways),
+        ("8", "Revoke gateway", app.revoke_gateway),
+        ("9", "Rotate gateway token", app.rotate_gateway),
+        ("a", "Send sensor measurements", app.send_measurements),
+        ("b", "Send sensor alerts", app.send_alerts),
+        ("c", "Retrieve measurements", app.get_measurements),
+        ("d", "Retrieve alerts", app.get_alerts),
     ]
 
 
@@ -927,11 +1102,18 @@ def print_menu(app: ShowcaseApp) -> None:
     )
     print(
         f"Tokens: user={p.warning}{mask_token(config.user_token)}{p.reset} | "
-        f"hub={p.warning}{mask_token(config.hub_token)}{p.reset}\n"
+        f"hub={p.warning}{mask_token(config.hub_token)}{p.reset}"
     )
+    if config.gateway_id:
+        print(f"Gateway: {p.info}{config.gateway_id}{p.reset}")
+    if config.user_token_expires_at:
+        print(f"User token expires: {p.muted}{config.user_token_expires_at}{p.reset}")
+    if config.hub_token_expires_at:
+        print(f"Hub token expires: {p.muted}{config.hub_token_expires_at}{p.reset}")
+    print()
     for key, label, _ in menu_items(app):
         print(f"  [{p.user}{key}{p.reset}] {label}")
-    print(f"  [{p.user}c{p.reset}] View effective config")
+    print(f"  [{p.user}v{p.reset}] View effective config")
     print(f"  [{p.user}0{p.reset}] Exit")
 
 
@@ -963,7 +1145,7 @@ def run_menu(app: ShowcaseApp) -> int:
 
         if choice in ("0", "q", "exit"):
             break
-        if choice == "c":
+        if choice == "v":
             app.show_config()
         elif choice in actions:
             actions[choice]()
@@ -988,6 +1170,8 @@ def build_parser() -> argparse.ArgumentParser:
             "  python main.py --yes demo         run the full loop without prompts\n"
             "  python main.py health             run one step\n"
             "  python main.py --base-url http://localhost:8787 health\n"
+            "  python main.py --activation-code XXXX-XXXX-XXXX register\n"
+            "  python main.py gateways           list your gateways\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -999,6 +1183,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--base-url", help="override base_url for this run")
     parser.add_argument("--device-id", help="override device_id for this run")
+    parser.add_argument("--gateway-id", help="override gateway_id for this run")
+    parser.add_argument(
+        "--activation-code", help="override activation_code for this run"
+    )
     parser.add_argument(
         "--timeout", type=float, help="request timeout in seconds (default: from config)"
     )
@@ -1021,10 +1209,14 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", metavar="COMMAND")
     commands = {
         "demo": "run the full demonstration loop",
-        "health": "check server health",
-        "register": "register a user",
+        "health": "check server health (liveness, no auth)",
+        "health-full": "check server health (full DB check, requires token)",
+        "register": "register a user (requires activation_code)",
         "login": "log in and save the user token",
         "gateway": "register a gateway and save the hub token",
+        "gateways": "list your gateways",
+        "gateway-revoke": "revoke a gateway",
+        "gateway-rotate": "rotate a gateway hub token",
         "send-measurements": "send the configured measurement payload",
         "send-alerts": "send the configured alert payload",
         "get-measurements": "read stored measurements",
@@ -1044,9 +1236,13 @@ def _show_config(app: ShowcaseApp) -> bool:
 COMMANDS: dict[str, Callable[[ShowcaseApp], bool]] = {
     "demo": lambda app: app.run_full_demo(),
     "health": lambda app: app.health(),
+    "health-full": lambda app: app.health_full(),
     "register": lambda app: app.register_user(),
     "login": lambda app: app.login_user(),
     "gateway": lambda app: app.register_gateway(),
+    "gateways": lambda app: app.list_gateways(),
+    "gateway-revoke": lambda app: app.revoke_gateway(),
+    "gateway-rotate": lambda app: app.rotate_gateway(),
     "send-measurements": lambda app: app.send_measurements(),
     "send-alerts": lambda app: app.send_alerts(),
     "get-measurements": lambda app: app.get_measurements(),
@@ -1068,6 +1264,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             config.base_url = args.base_url
         if args.device_id is not None:
             config.device_id = args.device_id
+        if args.gateway_id is not None:
+            config.gateway_id = args.gateway_id
+        if args.activation_code is not None:
+            config.activation_code = args.activation_code
         if args.timeout is not None:
             config.timeout = args.timeout
         validate_config(config)
@@ -1078,7 +1278,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if created:
         console.warning(
             f"[INFO] Created {args.config}. Fill in your username and password, "
-            "or set MITM_USERNAME and MITM_PASSWORD."
+            "or set MITM_USERNAME and MITM_PASSWORD. Registration also needs "
+            "activation_code (MITM_ACTIVATION_CODE)."
         )
 
     client = MitmClient(config.base_url, config.timeout)
