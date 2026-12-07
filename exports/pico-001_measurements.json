@@ -1,0 +1,122 @@
+{
+    "status": "ok",
+    "measurements": [
+        {
+            "id": "a4148109-f22c-4f2c-bc65-9eaed5f18c76",
+            "sensor": "light_raw",
+            "sensor_type": "light",
+            "value": "1500.000",
+            "unit": "raw",
+            "measured_at": "2026-12-07T08:43:29.806Z",
+            "received_at": "2026-12-07T08:44:01.346Z"
+        },
+        {
+            "id": "adcfddd0-3613-48cc-90a7-cb637f9462fa",
+            "sensor": "draaiknop",
+            "sensor_type": "draaiknop",
+            "value": "2048.000",
+            "unit": "raw",
+            "measured_at": "2026-12-07T08:43:29.806Z",
+            "received_at": "2026-12-07T08:44:01.346Z"
+        },
+        {
+            "id": "2f0c70ba-6c35-4152-a19e-96750249c012",
+            "sensor": "draaiknop",
+            "sensor_type": "draaiknop",
+            "value": "2048.000",
+            "unit": "raw",
+            "measured_at": "2026-12-07T07:48:32.738Z",
+            "received_at": "2026-12-07T07:48:33.869Z"
+        },
+        {
+            "id": "e42fff12-6145-4580-a4ef-327eb4f9007d",
+            "sensor": "light_raw",
+            "sensor_type": "light",
+            "value": "1500.000",
+            "unit": "raw",
+            "measured_at": "2026-12-07T07:48:32.738Z",
+            "received_at": "2026-12-07T07:48:33.869Z"
+        },
+        {
+            "id": "0d81007b-7590-48b7-a4c9-82ca42599714",
+            "sensor": "light_raw",
+            "sensor_type": "light",
+            "value": "580.000",
+            "unit": "lux",
+            "measured_at": "2026-12-07T00:53:43.339Z",
+            "received_at": "2026-12-07T00:53:43.339Z"
+        },
+        {
+            "id": "30ff5501-739a-4e35-a185-1f454128137a",
+            "sensor": "light_raw",
+            "sensor_type": "light",
+            "value": "700.000",
+            "unit": "lux",
+            "measured_at": "2026-12-07T00:53:43.339Z",
+            "received_at": "2026-12-07T00:53:43.339Z"
+        },
+        {
+            "id": "3702079c-8879-43c0-aeff-8373bef84d84",
+            "sensor": "light_raw",
+            "sensor_type": "light",
+            "value": "420.000",
+            "unit": "lux",
+            "measured_at": "2026-12-07T00:53:43.339Z",
+            "received_at": "2026-12-07T00:53:43.339Z"
+        },
+        {
+            "id": "550e3525-3dcf-439b-9c66-7405fb962dae",
+            "sensor": "light_raw",
+            "sensor_type": "light",
+            "value": "350.000",
+            "unit": "lux",
+            "measured_at": "2026-12-07T00:53:43.339Z",
+            "received_at": "2026-12-07T00:53:43.339Z"
+        },
+        {
+            "id": "a0f90551-708f-42c8-973b-63450906432a",
+            "sensor": "light_raw",
+            "sensor_type": "light",
+            "value": "510.000",
+            "unit": "lux",
+            "measured_at": "2026-12-07T00:53:43.339Z",
+            "received_at": "2026-12-07T00:53:43.339Z"
+        },
+        {
+            "id": "a1c20c3e-7fb0-4a7c-b5c9-9292091e6a35",
+            "sensor": "light_raw",
+            "sensor_type": "light",
+            "value": "620.000",
+            "unit": "lux",
+            "measured_at": "2026-12-07T00:53:43.339Z",
+            "received_at": "2026-12-07T00:53:43.339Z"
+        },
+        {
+            "id": "af524dd6-7d8b-41b3-a087-862142e55daf",
+            "sensor": "light_raw",
+            "sensor_type": "light",
+            "value": "480.000",
+            "unit": "lux",
+            "measured_at": "2026-12-07T00:53:43.339Z",
+            "received_at": "2026-12-07T00:53:43.339Z"
+        },
+        {
+            "id": "108db413-aa01-4d90-bb6e-5268fc2e21b6",
+            "sensor": "draaiknop",
+            "sensor_type": "draaiknop",
+            "value": "32768.000",
+            "unit": "raw",
+            "measured_at": "2026-11-30T10:02:34.000Z",
+            "received_at": "2026-11-30T10:08:22.525Z"
+        },
+        {
+            "id": "5892d128-316a-412c-8c0a-59eb1d06713c",
+            "sensor": "light_raw",
+            "sensor_type": "light",
+            "value": "1820.000",
+            "unit": "raw",
+            "measured_at": "2026-11-30T10:02:34.000Z",
+            "received_at": "2026-11-30T10:08:22.200Z"
+        }
+    ]
+}
