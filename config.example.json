@@ -2,11 +2,17 @@
     "base_url": "https://mitm-server.5bus.workers.dev",
     "username": "",
     "password": "",
+    "activation_code": "",
     "user_token": "",
     "hub_token": "",
+    "user_token_expires_at": "",
+    "hub_token_expires_at": "",
     "gateway_id": "",
     "device_id": "pico-001",
+    "device_ids": [],
     "limit": 50,
+    "timeout": 15.0,
+    "export_dir": "",
     "measurements_payload": {},
     "alerts_payload": {}
 }
