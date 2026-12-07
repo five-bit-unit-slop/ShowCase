@@ -25,7 +25,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"
 
 APP_DIR = Path(__file__).resolve().parent
 DEFAULT_CONFIG_PATH = APP_DIR / "config.json"
@@ -134,8 +134,12 @@ class Config:
     hub_token_expires_at: str = ""
     gateway_id: str = ""
     device_id: str = "pico-001"
+    # Extra devices to read alongside device_id (multi-device reads).
+    device_ids: list[str] = field(default_factory=list)
     limit: int = 50
     timeout: float = 15.0
+    # If set, read responses are also saved as JSON files in this directory.
+    export_dir: str = ""
     measurements_payload: dict[str, Any] = field(default_factory=dict)
     alerts_payload: dict[str, Any] = field(default_factory=dict)
     # Unknown keys are kept so loading/saving never destroys user data.
@@ -191,9 +195,24 @@ def validate_config(config: Config) -> None:
         "hub_token_expires_at",
         "gateway_id",
         "device_id",
+        "export_dir",
     ):
         if not isinstance(getattr(config, name), str):
             raise ConfigError(f"{name} must be a string.")
+
+    if not isinstance(config.device_ids, list) or not all(
+        isinstance(item, str) for item in config.device_ids
+    ):
+        raise ConfigError("device_ids must be a list of strings.")
+    # Drop blanks/duplicates, keep order (device_id itself is added later).
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for item in config.device_ids:
+        item = item.strip()
+        if item and item not in seen:
+            seen.add(item)
+            cleaned.append(item)
+    config.device_ids = cleaned
 
     # Server normalises activation codes to upper-case; do the same here so
     # the saved value matches what the server expects.
@@ -629,7 +648,7 @@ class ShowcaseApp:
     def _require_credentials(self) -> bool:
         if not self.config.username or not self.config.password:
             self.console.error(
-                "[ERROR] Add username and password to config.json, or set "
+                f"[ERROR] Add username and password to {self.config_path.name}, or set "
                 "MITM_USERNAME and MITM_PASSWORD."
             )
             return False
@@ -655,7 +674,7 @@ class ShowcaseApp:
         payloads = default_demo_payload(attribute)
         setattr(self.config, attribute, payloads)
         self.console.warning(
-            f"[INFO] {attribute} was empty. Added a demo payload to config.json."
+            f"[INFO] {attribute} was empty. Added a demo payload to {self.config_path.name}."
         )
         if attribute == "measurements_payload":
             self.console.warning(
@@ -723,7 +742,7 @@ class ShowcaseApp:
             return False
         if not self.config.activation_code:
             self.console.error(
-                "[ERROR] activation_code is empty. Add it to config.json, or set "
+                f"[ERROR] activation_code is empty. Add it to {self.config_path.name}, or set "
                 "MITM_ACTIVATION_CODE. Format: XXXX-XXXX-XXXX (e.g. ABCD-1234-EFGH). "
                 "Registration requires a valid, unused activation code."
             )
@@ -772,7 +791,9 @@ class ShowcaseApp:
             if isinstance(expires_at, str) and expires_at:
                 self.config.user_token_expires_at = expires_at
             if self._save():
-                self.console.success("[SUCCESS] Saved user token to config.json.")
+                self.console.success(
+                    f"[SUCCESS] Saved user token to {self.config_path.name}."
+                )
                 if self.config.user_token_expires_at:
                     self.console.info(
                         f"[INFO] User token expires at {self.config.user_token_expires_at}."
@@ -808,7 +829,7 @@ class ShowcaseApp:
                 self.config.hub_token_expires_at = expires_at
             if self._save():
                 self.console.success(
-                    "[SUCCESS] Saved hub token and gateway ID to config.json."
+                    f"[SUCCESS] Saved hub token and gateway ID to {self.config_path.name}."
                 )
                 if self.config.hub_token_expires_at:
                     self.console.info(
@@ -840,7 +861,7 @@ class ShowcaseApp:
         target = gateway_id or self.config.gateway_id
         if not target:
             self.console.error(
-                "[ERROR] No gateway_id. Set gateway_id in config.json or pass "
+                f"[ERROR] No gateway_id. Set gateway_id in {self.config_path.name} or pass "
                 "--gateway-id."
             )
             return False
@@ -865,7 +886,7 @@ class ShowcaseApp:
                 self.config.gateway_id = ""
                 self._save()
                 self.console.info(
-                    "[INFO] Cleared the revoked gateway from config.json."
+                    f"[INFO] Cleared the revoked gateway from {self.config_path.name}."
                 )
             return True
         self.console.error("[ERROR] Gateway revoke failed. See the response above.")
@@ -878,7 +899,7 @@ class ShowcaseApp:
         target = gateway_id or self.config.gateway_id
         if not target:
             self.console.error(
-                "[ERROR] No gateway_id. Set gateway_id in config.json or pass "
+                f"[ERROR] No gateway_id. Set gateway_id in {self.config_path.name} or pass "
                 "--gateway-id."
             )
             return False
@@ -905,7 +926,7 @@ class ShowcaseApp:
                 self.config.hub_token_expires_at = expires_at
             if self._save():
                 self.console.success(
-                    "[SUCCESS] Saved rotated hub token to config.json."
+                    f"[SUCCESS] Saved rotated hub token to {self.config_path.name}."
                 )
                 if self.config.hub_token_expires_at:
                     self.console.info(
@@ -934,7 +955,7 @@ class ShowcaseApp:
         if token is None:
             return False
         if not self.config.device_id:
-            self.console.error("[ERROR] device_id is empty in config.json.")
+            self.console.error(f"[ERROR] device_id is empty in {self.config_path.name}.")
             return False
 
         body = build_sensor_envelope(
@@ -945,38 +966,104 @@ class ShowcaseApp:
         )
         return response is not None and response.ok
 
+    def _effective_devices(self) -> list[str]:
+        """All devices to read: device_id plus any extras in device_ids."""
+        devices: list[str] = []
+        for candidate in [self.config.device_id, *self.config.device_ids]:
+            if candidate and candidate not in devices:
+                devices.append(candidate)
+        return devices
+
     def get_measurements(self) -> bool:
-        return self._get_sensor_data(
+        return self._get_all_devices(
             "sensor.measurement", "Read Measurements (Tkinter -> Worker -> TiDB)"
         )
 
     def get_alerts(self) -> bool:
-        return self._get_sensor_data(
+        return self._get_all_devices(
             "sensor.alert", "Read Alerts (Tkinter -> Worker -> TiDB)"
         )
 
-    def _get_sensor_data(self, action: str, title: str) -> bool:
+    def read_all(self) -> bool:
+        """Fetch measurements AND alerts for every configured device."""
+        self.console.info(
+            "[INFO] Reading all data: measurements + alerts for "
+            f"{len(self._effective_devices())} device(s)."
+        )
+        ok = True
+        for action, label in (
+            ("sensor.measurement", "measurements"),
+            ("sensor.alert", "alerts"),
+        ):
+            if not self._get_all_devices(action, f"Read {label}"):
+                ok = False
+        if ok:
+            self.console.success("[SUCCESS] Read all data.")
+        else:
+            self.console.error("[ERROR] One or more reads failed. See above.")
+        return ok
+
+    def _get_all_devices(self, action: str, title: str) -> bool:
+        devices = self._effective_devices()
+        if not devices:
+            self.console.error(f"[ERROR] device_id is empty in {self.config_path.name}.")
+            return False
+        if len(devices) > 1:
+            self.console.info(
+                f"[INFO] Reading {len(devices)} devices: {', '.join(devices)}"
+            )
+        ok = True
+        for device_id in devices:
+            suffix = f" [{device_id}]" if len(devices) > 1 else ""
+            if not self._get_sensor_data(action, f"{title}{suffix}", device_id):
+                ok = False
+        return ok
+
+    def _get_sensor_data(
+        self, action: str, title: str, device_id: str | None = None
+    ) -> bool:
         token = self._require_user_token()
         if token is None:
             return False
         if not self.config.gateway_id:
             self.console.error("[ERROR] No gateway_id. Register a gateway first.")
             return False
-        if not self.config.device_id:
-            self.console.error("[ERROR] device_id is empty in config.json.")
+        target = device_id or self.config.device_id
+        if not target:
+            self.console.error(f"[ERROR] device_id is empty in {self.config_path.name}.")
             return False
 
         body = {
             "version": "1.0",
             "action": action,
             "gateway_id": self.config.gateway_id,
-            "device": {"id": self.config.device_id},
+            "device": {"id": target},
             "limit": self.config.limit,
         }
         response = self.run_request(
             title, "POST", "/api/get-data", token=token, body=body
         )
+        if response is not None and response.ok:
+            self._export_response(target, action, response.data)
         return response is not None and response.ok
+
+    def _export_response(self, device_id: str, action: str, data: Any) -> None:
+        """Save a read response as JSON when export_dir is configured."""
+        if not self.config.export_dir:
+            return
+        safe_device = device_id.replace("/", "_").replace("\\", "_")
+        kind = "measurements" if action == "sensor.measurement" else "alerts"
+        try:
+            export_path = Path(self.config.export_dir)
+            export_path.mkdir(parents=True, exist_ok=True)
+            target = export_path / f"{safe_device}_{kind}.json"
+            target.write_text(
+                json.dumps(data, indent=4, ensure_ascii=False, default=str) + "\n",
+                encoding="utf-8",
+            )
+            self.console.success(f"[EXPORT] Saved {target}")
+        except OSError as error:
+            self.console.error(f"[ERROR] Could not write export file: {error}")
 
     def show_config(self) -> None:
         p = self.palette
@@ -1083,6 +1170,7 @@ def menu_items(app: ShowcaseApp) -> list[tuple[str, str, Callable[[], Any]]]:
         ("b", "Send sensor alerts", app.send_alerts),
         ("c", "Retrieve measurements", app.get_measurements),
         ("d", "Retrieve alerts", app.get_alerts),
+        ("e", "Read all data (measurements + alerts)", app.read_all),
     ]
 
 
@@ -1188,6 +1276,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--activation-code", help="override activation_code for this run"
     )
     parser.add_argument(
+        "--export",
+        metavar="DIR",
+        help="save read responses as JSON files in DIR for this run",
+    )
+    parser.add_argument(
         "--timeout", type=float, help="request timeout in seconds (default: from config)"
     )
     parser.add_argument(
@@ -1219,12 +1312,32 @@ def build_parser() -> argparse.ArgumentParser:
         "gateway-rotate": "rotate a gateway hub token",
         "send-measurements": "send the configured measurement payload",
         "send-alerts": "send the configured alert payload",
-        "get-measurements": "read stored measurements",
-        "get-alerts": "read stored alerts",
+        "get-measurements": "read stored measurements (all configured devices)",
+        "get-alerts": "read stored alerts (all configured devices)",
+        "read-all": "read measurements + alerts for all configured devices",
         "config": "show the effective configuration (secrets masked)",
     }
     for name, help_text in commands.items():
         subparsers.add_parser(name, help=help_text)
+
+    # The run options also work after the command, so ``read-all --export out`` is
+    # valid next to ``--export out read-all``. SUPPRESS keeps the top level value
+    # when the option is not repeated on the subparser.
+    repeats = (
+        (("--base-url",), {}),
+        (("--device-id",), {}),
+        (("--gateway-id",), {}),
+        (("--activation-code",), {}),
+        (("--export",), {"metavar": "DIR"}),
+        (("--timeout",), {"type": float}),
+        (("--config",), {"type": Path}),
+        (("-y", "--yes"), {"action": "store_true"}),
+        (("--color",), {"choices": ("auto", "always", "never")}),
+    )
+
+    for sub in subparsers.choices.values():
+        for flags, kwargs in repeats:
+            sub.add_argument(*flags, default=argparse.SUPPRESS, help=argparse.SUPPRESS, **kwargs)
     return parser
 
 
@@ -1247,6 +1360,7 @@ COMMANDS: dict[str, Callable[[ShowcaseApp], bool]] = {
     "send-alerts": lambda app: app.send_alerts(),
     "get-measurements": lambda app: app.get_measurements(),
     "get-alerts": lambda app: app.get_alerts(),
+    "read-all": lambda app: app.read_all(),
     "config": _show_config,
 }
 
@@ -1268,6 +1382,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             config.gateway_id = args.gateway_id
         if args.activation_code is not None:
             config.activation_code = args.activation_code
+        if args.export is not None:
+            config.export_dir = args.export
         if args.timeout is not None:
             config.timeout = args.timeout
         validate_config(config)
